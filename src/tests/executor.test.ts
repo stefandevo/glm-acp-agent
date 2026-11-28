@@ -1807,7 +1807,7 @@ test("todowrite stores the task list and renders it back to the model", async ()
   assert.equal(stored.length, 1);
   assert.equal(stored[0]?.length, 3);
   // Every successful call also publishes the complete list as a plan update,
-  // in todo order, so clients with a native checklist (Zed) render it live.
+  // in todo order, so clients with a native checklist render it live.
   // A running task contributes its activeForm as the row label.
   assert.equal(planUpdates().length, 1);
   assert.deepEqual(planUpdates()[0]?.entries, [

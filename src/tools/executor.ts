@@ -32,6 +32,7 @@ import {
   type AskAnnotations,
   type AskQuestion,
 } from "./ask-question.js";
+import { PLAN_ENTRY_LABEL_LIMIT } from "./definitions.js";
 
 /**
  * A call that was announced, or was waiting on permission, but whose operation
@@ -93,13 +94,6 @@ const EDITOR_EOF_PROBE_LINE = 0xffffffff;
 const PREVIEW_STRING_LIMIT = 240;
 const PREVIEW_HEAD = 120;
 const PREVIEW_PAYLOAD_LIMIT_BYTES = 16_384;
-/**
- * Longest label one todo contributes to a plan update. Zed renders each plan
- * entry as one compact markdown row inside a fixed-height, scrollable list and
- * reuses the same text as the row's tooltip, so rows must stay one bounded
- * line. The full, unmodified list still reaches the model via the tool result.
- */
-const PLAN_ENTRY_LABEL_LIMIT = 120;
 /**
  * Location entries survive well past preview-string lengths so file/URL links
  * keep working; only absurd paths are dropped from the card.
@@ -191,9 +185,9 @@ function elideStringForPreview(value: string): string {
 /**
  * Collapse a todo label to the single line a plan-entry row renders: line
  * separators and tabs become spaces, other control characters (including ANSI
- * escapes and C1 bytes) are dropped, and space runs collapse. Zed passes entry
- * content straight into a markdown element, so multi-line text would render
- * as block markdown inside a one-row flex item.
+ * escapes and C1 bytes) are dropped, and space runs collapse. Clients render
+ * entry content as markdown inside a single row, so multi-line text would
+ * become block markdown there.
  */
 function planEntryLine(text: string): string {
   return text
@@ -205,10 +199,11 @@ function planEntryLine(text: string): string {
 
 /**
  * The label one todo contributes to the plan update. A running task shows its
- * present-progressive `activeForm` — reference-adapter behavior, and what
- * Zed's collapsed "Current:" line names — with the content as fallback when
- * the active form is blank. Oversized labels elide like card previews, backed
- * off one unit so a surrogate pair is never split mid-character.
+ * present-progressive `activeForm` — reference-adapter behavior; a collapsed
+ * checklist names it as the current task — with the content as fallback when
+ * the active form is blank. Oversized labels elide at the schema's character
+ * budget, backed off one unit so a surrogate pair is never split
+ * mid-character.
  */
 function planEntryLabel(todo: TodoItem): string {
   const active =
@@ -569,14 +564,13 @@ export class ToolExecutor {
       },
     });
 
-    // Clients with a native checklist (Zed's plan UI) replace their previous
-    // list with each plan update, so resend the complete list on every call:
-    // every entry, since the client's progress counts ("N left", "C/N") are
-    // computed from exactly what is sent, and its list scrolls rather than
-    // growing the panel. The tool_call card above still carries the call for
-    // clients that do not render plan updates. Like a terminal card, losing
-    // this notification to a cancelled or draining turn must not fail the
-    // already-stored list.
+    // Clients with a native checklist replace their previous list with each
+    // plan update, so resend the complete list on every call: every entry,
+    // since the client's progress counts are computed from exactly what is
+    // sent, and its list scrolls rather than growing the panel. The tool_call
+    // card above still carries the call for clients that do not render plan
+    // updates. Like a terminal card, losing this notification to a cancelled
+    // or draining turn must not fail the already-stored list.
     try {
       await this.connection.sessionUpdate({
         sessionId: this.sessionId,
