@@ -1785,6 +1785,10 @@ test("todowrite stores the task list and renders it back to the model", async ()
     () => "default",
     (todos) => stored.push(todos)
   );
+  const planUpdates = () =>
+    conn.updates
+      .map((payload) => payload["update"] as { sessionUpdate?: string; entries?: unknown[] })
+      .filter((update) => update.sessionUpdate === "plan");
   const result = await exec.execute(
     "tc1",
     "todowrite",
@@ -1802,6 +1806,14 @@ test("todowrite stores the task list and renders it back to the model", async ()
   assert.match(result.content, /\[ \] Add regression tests/);
   assert.equal(stored.length, 1);
   assert.equal(stored[0]?.length, 3);
+  // Every successful call also publishes the complete list as a plan update,
+  // in todo order, so clients with a native checklist (Zed) render it live.
+  assert.equal(planUpdates().length, 1);
+  assert.deepEqual(planUpdates()[0]?.entries, [
+    { content: "Reproduce the failure", priority: "medium", status: "completed" },
+    { content: "Patch the parser", priority: "medium", status: "in_progress" },
+    { content: "Add regression tests", priority: "medium", status: "pending" },
+  ]);
 
   const bad = await exec.execute(
     "tc2",
@@ -1810,6 +1822,28 @@ test("todowrite stores the task list and renders it back to the model", async ()
   );
   assert.match(bad.content, /status.*must be one of/i);
   assert.equal(stored.length, 1);
+  // A rejected list never reaches the client's checklist.
+  assert.equal(planUpdates().length, 1);
+
+  const followUp = await exec.execute(
+    "tc3",
+    "todowrite",
+    JSON.stringify({
+      todos: [
+        { content: "Reproduce the failure", status: "completed" },
+        { content: "Patch the parser", status: "completed" },
+      ],
+    })
+  );
+  assert.match(followUp.content, /Todo list updated/);
+  assert.equal(stored.length, 2);
+  // The full list is resent, so a plan UI replaces its previous checklist.
+  const plans = planUpdates();
+  assert.equal(plans.length, 2);
+  assert.deepEqual(plans[1]?.entries, [
+    { content: "Reproduce the failure", priority: "medium", status: "completed" },
+    { content: "Patch the parser", priority: "medium", status: "completed" },
+  ]);
 });
 
 test("write_file elides long content in client previews but writes the full file", async () => {

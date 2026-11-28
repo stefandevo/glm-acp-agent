@@ -530,6 +530,27 @@ export class ToolExecutor {
       },
     });
 
+    // Clients with a native checklist (Zed's plan UI) replace their previous
+    // list with each plan update, so resend the complete list on every call.
+    // The tool_call card above still carries the call for clients that do not
+    // render plan updates. Like a terminal card, losing this notification to a
+    // cancelled or draining turn must not fail the already-stored list.
+    try {
+      await this.connection.sessionUpdate({
+        sessionId: this.sessionId,
+        update: {
+          sessionUpdate: "plan",
+          entries: todos.map((todo) => ({
+            content: todo.content,
+            priority: "medium",
+            status: todo.status,
+          })),
+        },
+      });
+    } catch (cause) {
+      if (!this.signal?.aborted) throw cause;
+    }
+
     return { content: `Todo list updated:\n${rendered}` };
   }
 
