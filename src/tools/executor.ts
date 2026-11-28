@@ -94,6 +94,13 @@ const PREVIEW_STRING_LIMIT = 240;
 const PREVIEW_HEAD = 120;
 const PREVIEW_PAYLOAD_LIMIT_BYTES = 16_384;
 /**
+ * Longest label one todo contributes to a plan update. Zed renders each plan
+ * entry as one compact markdown row inside a fixed-height, scrollable list and
+ * reuses the same text as the row's tooltip, so rows must stay one bounded
+ * line. The full, unmodified list still reaches the model via the tool result.
+ */
+const PLAN_ENTRY_LABEL_LIMIT = 120;
+/**
  * Location entries survive well past preview-string lengths so file/URL links
  * keep working; only absurd paths are dropped from the card.
  */
@@ -179,6 +186,38 @@ export function formatDirectoryListing(
 function elideStringForPreview(value: string): string {
   if (value.length <= PREVIEW_STRING_LIMIT) return value;
   return `${value.slice(0, PREVIEW_HEAD)}… [${value.length} chars]`;
+}
+
+/**
+ * Collapse a todo label to the single line a plan-entry row renders: line
+ * separators and tabs become spaces, other control characters (including ANSI
+ * escapes and C1 bytes) are dropped, and space runs collapse. Zed passes entry
+ * content straight into a markdown element, so multi-line text would render
+ * as block markdown inside a one-row flex item.
+ */
+function planEntryLine(text: string): string {
+  return text
+    .replace(/[\t\n\v\f\r\u2028\u2029]+/g, " ")
+    .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g, "")
+    .replace(/ {2,}/g, " ")
+    .trim();
+}
+
+/**
+ * The label one todo contributes to the plan update. A running task shows its
+ * present-progressive `activeForm` — reference-adapter behavior, and what
+ * Zed's collapsed "Current:" line names — with the content as fallback when
+ * the active form is blank. Oversized labels elide like card previews, backed
+ * off one unit so a surrogate pair is never split mid-character.
+ */
+function planEntryLabel(todo: TodoItem): string {
+  const active =
+    todo.status === "in_progress" && todo.activeForm ? planEntryLine(todo.activeForm) : "";
+  const line = active || planEntryLine(todo.content) || todo.content;
+  if (line.length <= PLAN_ENTRY_LABEL_LIMIT) return line;
+  let end = PLAN_ENTRY_LABEL_LIMIT;
+  if (line.charCodeAt(end - 1) >= 0xd800 && line.charCodeAt(end - 1) < 0xdc00) end -= 1;
+  return `${line.slice(0, end).trimEnd()}… [${line.length} chars]`;
 }
 
 /**
@@ -531,17 +570,20 @@ export class ToolExecutor {
     });
 
     // Clients with a native checklist (Zed's plan UI) replace their previous
-    // list with each plan update, so resend the complete list on every call.
-    // The tool_call card above still carries the call for clients that do not
-    // render plan updates. Like a terminal card, losing this notification to a
-    // cancelled or draining turn must not fail the already-stored list.
+    // list with each plan update, so resend the complete list on every call:
+    // every entry, since the client's progress counts ("N left", "C/N") are
+    // computed from exactly what is sent, and its list scrolls rather than
+    // growing the panel. The tool_call card above still carries the call for
+    // clients that do not render plan updates. Like a terminal card, losing
+    // this notification to a cancelled or draining turn must not fail the
+    // already-stored list.
     try {
       await this.connection.sessionUpdate({
         sessionId: this.sessionId,
         update: {
           sessionUpdate: "plan",
           entries: todos.map((todo) => ({
-            content: todo.content,
+            content: planEntryLabel(todo),
             priority: "medium",
             status: todo.status,
           })),

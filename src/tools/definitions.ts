@@ -214,7 +214,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
               properties: {
                 content: {
                   type: "string",
-                  description: "Short imperative description of the task.",
+                  description: "Short imperative description of the task. Keep it to a single line of roughly 80 characters — the client renders the list as a compact checklist where each entry is one row.",
                 },
                 status: {
                   type: "string",
@@ -223,7 +223,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
                 },
                 active_form: {
                   type: "string",
-                  description: "Present-progressive form shown while the task runs, e.g. 'Renaming the entry point'.",
+                  description: "Present-progressive label shown for the task while it runs, e.g. 'Renaming the entry point'. Keep it as short as the content.",
                 },
               },
               required: ["content", "status"],
