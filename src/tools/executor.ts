@@ -1,6 +1,7 @@
 import type {
   AgentSideConnection,
   ClientCapabilities,
+  PlanEntry,
 } from "@agentclientprotocol/sdk";
 import { spawn } from "node:child_process";
 import type { Dirent } from "node:fs";
@@ -213,6 +214,15 @@ function planEntryLabel(todo: TodoItem): string {
   let end = PLAN_ENTRY_LABEL_LIMIT;
   if (line.charCodeAt(end - 1) >= 0xd800 && line.charCodeAt(end - 1) < 0xdc00) end -= 1;
   return `${line.slice(0, end).trimEnd()}… [${line.length} chars]`;
+}
+
+/** The plan entries of a todo list — what a client checklist renders. */
+export function planEntriesFor(todos: readonly TodoItem[]): PlanEntry[] {
+  return todos.map((todo) => ({
+    content: planEntryLabel(todo),
+    priority: "medium",
+    status: todo.status,
+  }));
 }
 
 /**
@@ -576,11 +586,7 @@ export class ToolExecutor {
         sessionId: this.sessionId,
         update: {
           sessionUpdate: "plan",
-          entries: todos.map((todo) => ({
-            content: planEntryLabel(todo),
-            priority: "medium",
-            status: todo.status,
-          })),
+          entries: planEntriesFor(todos),
         },
       });
     } catch (cause) {
