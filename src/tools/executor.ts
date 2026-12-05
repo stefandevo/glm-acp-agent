@@ -193,7 +193,9 @@ function elideStringForPreview(value: string): string {
 function planEntryLine(text: string): string {
   return text
     .replace(/[\t\n\v\f\r\u2028\u2029]+/g, " ")
-    .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g, "")
+    // \p{Cc} covers the C0/C1 control characters; the line separators collapsed
+    // above are already gone, so stripping the whole category is safe here.
+    .replace(/\p{Cc}/gu, "")
     .replace(/ {2,}/g, " ")
     .trim();
 }
