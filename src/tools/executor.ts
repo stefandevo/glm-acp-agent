@@ -1,6 +1,7 @@
 import type {
   AgentSideConnection,
   ClientCapabilities,
+  PlanEntry,
 } from "@agentclientprotocol/sdk";
 import { spawn } from "node:child_process";
 import type { Dirent } from "node:fs";
@@ -32,6 +33,7 @@ import {
   type AskAnnotations,
   type AskQuestion,
 } from "./ask-question.js";
+import { PLAN_ENTRY_LABEL_LIMIT } from "./definitions.js";
 
 /**
  * A call that was announced, or was waiting on permission, but whose operation
@@ -179,6 +181,50 @@ export function formatDirectoryListing(
 function elideStringForPreview(value: string): string {
   if (value.length <= PREVIEW_STRING_LIMIT) return value;
   return `${value.slice(0, PREVIEW_HEAD)}… [${value.length} chars]`;
+}
+
+/**
+ * Collapse a todo label to the single line a plan-entry row renders: line
+ * separators and tabs become spaces, other control characters (including ANSI
+ * escapes and C1 bytes) are dropped, and space runs collapse. Clients render
+ * entry content as markdown inside a single row, so multi-line text would
+ * become block markdown there.
+ */
+function planEntryLine(text: string): string {
+  return text
+    .replace(/[\t\n\v\f\r\u2028\u2029]+/g, " ")
+    // \p{Cc} covers the C0/C1 control characters; the line separators collapsed
+    // above are already gone, so stripping the whole category is safe here.
+    .replace(/\p{Cc}/gu, "")
+    .replace(/ {2,}/g, " ")
+    .trim();
+}
+
+/**
+ * The label one todo contributes to the plan update. A running task shows its
+ * present-progressive `activeForm` — reference-adapter behavior; a collapsed
+ * checklist names it as the current task — with the content as fallback when
+ * the active form is blank. Oversized labels elide at the schema's character
+ * budget, backed off one unit so a surrogate pair is never split
+ * mid-character.
+ */
+function planEntryLabel(todo: TodoItem): string {
+  const active =
+    todo.status === "in_progress" && todo.activeForm ? planEntryLine(todo.activeForm) : "";
+  const line = active || planEntryLine(todo.content) || todo.content;
+  if (line.length <= PLAN_ENTRY_LABEL_LIMIT) return line;
+  let end = PLAN_ENTRY_LABEL_LIMIT;
+  if (line.charCodeAt(end - 1) >= 0xd800 && line.charCodeAt(end - 1) < 0xdc00) end -= 1;
+  return `${line.slice(0, end).trimEnd()}… [${line.length} chars]`;
+}
+
+/** The plan entries of a todo list — what a client checklist renders. */
+export function planEntriesFor(todos: readonly TodoItem[]): PlanEntry[] {
+  return todos.map((todo) => ({
+    content: planEntryLabel(todo),
+    priority: "medium",
+    status: todo.status,
+  }));
 }
 
 /**
@@ -529,6 +575,25 @@ export class ToolExecutor {
         rawOutput: elideForPreview({ todos }),
       },
     });
+
+    // Clients with a native checklist replace their previous list with each
+    // plan update, so resend the complete list on every call: every entry,
+    // since the client's progress counts are computed from exactly what is
+    // sent, and its list scrolls rather than growing the panel. The tool_call
+    // card above still carries the call for clients that do not render plan
+    // updates. Like a terminal card, losing this notification to a cancelled
+    // or draining turn must not fail the already-stored list.
+    try {
+      await this.connection.sessionUpdate({
+        sessionId: this.sessionId,
+        update: {
+          sessionUpdate: "plan",
+          entries: planEntriesFor(todos),
+        },
+      });
+    } catch (cause) {
+      if (!this.signal?.aborted) throw cause;
+    }
 
     return { content: `Todo list updated:\n${rendered}` };
   }

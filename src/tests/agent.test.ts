@@ -1193,6 +1193,56 @@ test("loadSession disposes its replacement MCP client when replay fails", async 
   }
 });
 
+test("session/load replays the persisted task list as a plan update", async () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const glm = {
+      async *streamChat(): AsyncGenerator<GlmStreamChunk> {
+        yield {
+          toolCall: {
+            id: "todo-1",
+            name: "todowrite",
+            arguments: JSON.stringify({
+              todos: [
+                { content: "First task", status: "completed" },
+                { content: "Second\ntask", status: "in_progress", active_form: "Working on the second task" },
+              ],
+            }),
+          },
+        };
+        yield { done: true, stopReason: "tool_calls" };
+      },
+    };
+    const author = createConnectionStub();
+    const agent = new GlmAcpAgent(author as never, { glm, maxTurns: 1, sessionStore: store });
+    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "track the work" }] });
+
+    // The list persisted with the turn's tool results, verbatim.
+    assert.deepEqual(store.load(sessionId)?.todos, [
+      { content: "First task", status: "completed" },
+      { content: "Second\ntask", status: "in_progress", activeForm: "Working on the second task" },
+    ]);
+
+    // A fresh process over the same store replays it as a plan update, so the
+    // reloaded thread renders its checklist without waiting for a new
+    // todowrite. Entry labels get the same sanitization as live updates.
+    const conn = createConnectionStub();
+    const reloader = new GlmAcpAgent(conn as never, { sessionStore: store });
+    await reloader.loadSession({ sessionId, cwd: "/tmp", mcpServers: [] });
+    const plan = conn.updates
+      .map((update) => update.update as { sessionUpdate?: string; entries?: unknown[] })
+      .find((update) => update.sessionUpdate === "plan");
+    assert.deepEqual(plan?.entries, [
+      { content: "First task", priority: "medium", status: "completed" },
+      { content: "Working on the second task", priority: "medium", status: "in_progress" },
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("shutdown joins an in-progress close instead of disposing its MCP tools twice", async () => {
   const conn = createConnectionStub();
   let releaseDispose!: () => void;
