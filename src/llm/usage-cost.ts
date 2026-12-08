@@ -30,9 +30,14 @@ export function usageCostNanoUsd(model: string, usage: Usage): number | undefine
   if (!rate) return undefined;
   // `inputTokens` includes the cached tokens, which bill at the lower rate.
   const cached = usage.cachedReadTokens ?? 0;
-  // A count the provider mangled would price badly, so it counts as no rate at all.
+  // A count the provider mangled would price badly, so it counts as no rate at
+  // all. A reply without a prompt count is one: it would price as free input.
   const counts = [usage.inputTokens, usage.outputTokens, cached];
-  if (cached > usage.inputTokens || !counts.every((count) => Number.isSafeInteger(count) && count >= 0)) {
+  if (
+    cached > usage.inputTokens ||
+    (usage.inputTokens === 0 && usage.outputTokens > 0) ||
+    !counts.every((count) => Number.isSafeInteger(count) && count >= 0)
+  ) {
     return undefined;
   }
   const nanoUsdPerToken = (usdPerMtok: number): number => Math.round(usdPerMtok * 1_000);

@@ -39,6 +39,8 @@ test("a count the provider mangled is left unpriced rather than priced badly", (
   const mangled: Usage[] = [
     // The client passes a non-numeric prompt count through untouched.
     { inputTokens: "many" as unknown as number, outputTokens: 100, totalTokens: 1100 },
+    // A frame with no prompt count at all reads as zero input.
+    { inputTokens: 0, outputTokens: 100, totalTokens: 100 },
     { inputTokens: -100, outputTokens: 100, totalTokens: 0 },
     { inputTokens: 1000, outputTokens: 0.5, totalTokens: 1000 },
     { inputTokens: 1000, outputTokens: 100, totalTokens: 1100, cachedReadTokens: 2000 },
@@ -46,6 +48,8 @@ test("a count the provider mangled is left unpriced rather than priced badly", (
   for (const bad of mangled) {
     assert.equal(usageCostNanoUsd("glm-5.4", bad), undefined);
   }
+  // A call that reports nothing cost nothing.
+  assert.equal(usageCostNanoUsd("glm-5.4", usage(0, 0)), 0);
   // Like a model with no rate, it ends cost reporting for the session.
   const cost = new SessionCost(true);
   cost.record("glm-5.4", mangled[0]);
