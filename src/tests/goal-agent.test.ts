@@ -128,6 +128,13 @@ function setup(script: Script, options: Partial<GlmAcpAgentOptions> = {}, store:
   return { agent, updates, texts, modelCalls, judgeCalls, judgeOptions, lastUserText, status, store };
 }
 
+/** The `cost` of every `usage_update` the client received, in order. */
+function usageCosts(h: ReturnType<typeof setup>): unknown[] {
+  return h.updates
+    .filter(update => update.update.sessionUpdate === "usage_update")
+    .map(update => (update.update as { cost?: unknown }).cost);
+}
+
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
@@ -193,6 +200,57 @@ test("setting a goal sends the directive, keeps the typed text for replay, and l
     assert.deepEqual(replay, ["[goal 1/20] Continuing — not met yet: refresh still fails"]);
     assert.match(await h.status(sessionId), GOAL_ACHIEVED);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test("ACP_GLM_REPORT_COST=true counts evaluator turns in the cumulative cost on usage_update", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const cwd = tempDir("glm-goal-cwd-");
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    const h = setup({
+      main: [{ text: "Still running." }, { text: "Suite is green." }, { text: "Done." }],
+      judge: [NOT_MET("refresh still fails"), MET("npm test exits 0")],
+    });
+    const { sessionId } = await h.agent.newSession({ cwd, mcpServers: [] });
+    // At glm-5.4 rates a main call (1,000 in / 100 out) is $0.00184 and an
+    // evaluator call (100 in / 20 out) is $0.000228.
+
+    await h.agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal all tests pass" }] });
+    // The first evaluation joins the total on the next update.
+    assert.deepEqual(usageCosts(h), [
+      { amount: 0.00184, currency: "USD" },
+      { amount: 0.003908, currency: "USD" },
+    ]);
+
+    // The last evaluation ran after the final update, so the next prompt reports it.
+    await h.agent.prompt({ sessionId, prompt: [{ type: "text", text: "thanks" }] });
+    assert.deepEqual(usageCosts(h).at(-1), { amount: 0.005976, currency: "USD" });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});
+
+test("ACP_GLM_REPORT_COST=true counts what a failed evaluation reports", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const cwd = tempDir("glm-goal-cwd-");
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    // Two unparseable verdicts pause the goal, and both attempts still report usage.
+    const h = setup({ main: [{ text: "one" }, { text: "two" }], judge: ["not a verdict", "nor this"] });
+    const { sessionId } = await h.agent.newSession({ cwd, mcpServers: [] });
+
+    await h.agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal lint is clean" }] });
+    assert.deepEqual(usageCosts(h), [{ amount: 0.00184, currency: "USD" }]);
+
+    await h.agent.prompt({ sessionId, prompt: [{ type: "text", text: "continue" }] });
+    assert.deepEqual(usageCosts(h).at(-1), { amount: 0.004136, currency: "USD" });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
 });
 
 test("the goal persists, survives session/load with its counters reset, and resumes", async () => {

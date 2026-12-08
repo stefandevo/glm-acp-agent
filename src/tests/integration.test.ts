@@ -483,3 +483,43 @@ test("end-to-end: the client receives an available_commands_update after session
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test("end-to-end: usage_update carries the session cost over the real SDK transport with ACP_GLM_REPORT_COST=true", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const { a, b } = pairedStreams();
+  const stub = new StubClient();
+  const turn: GlmStreamChunk[] = [
+    { usage: { inputTokens: 1000, outputTokens: 100, totalTokens: 1100 } },
+    { text: "done" },
+    { done: true, stopReason: "stop" },
+  ];
+  const glm = makeStreamingGlm([turn, turn]);
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const _agentConn = new AgentSideConnection(
+      (conn) => new GlmAcpAgent(conn, { glm, sessionStore: null }),
+      a
+    );
+    const clientConn = new ClientSideConnection(() => stub, b);
+    await clientConn.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const session = await clientConn.newSession({ cwd: "/tmp", mcpServers: [] });
+
+    await clientConn.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "hi" }] });
+    await clientConn.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "again" }] });
+
+    // glm-5.4: each call's 1,000 input and 100 output tokens are $0.00184 at API rates.
+    assert.deepEqual(
+      stub.updates
+        .map((u) => u.update as Record<string, unknown>)
+        .filter((update) => update.sessionUpdate === "usage_update"),
+      [
+        { sessionUpdate: "usage_update", used: 1100, size: 1_000_000, cost: { amount: 0.00184, currency: "USD" } },
+        { sessionUpdate: "usage_update", used: 1100, size: 1_000_000, cost: { amount: 0.00368, currency: "USD" } },
+      ]
+    );
+  } finally {
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});

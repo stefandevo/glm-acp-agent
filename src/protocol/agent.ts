@@ -107,6 +107,7 @@ import { resolveApiKey } from "../llm/credentials.js";
 import { QuotaClient, formatQuotaUsage } from "../llm/quota-client.js";
 import { debug, error, isDebugEnabled } from "../llm/logger.js";
 import { validateStreamCompletion } from "../llm/stream-state.js";
+import { SessionCost } from "../llm/usage-cost.js";
 import {
   appendCompactionNote,
   assertValidHistory,
@@ -228,6 +229,12 @@ interface SessionState {
   commands: SlashCommand[];
   /** The session's `/goal`, or `null` when none is set. */
   goal: GoalState | null;
+  /**
+   * Cumulative spend at API rates for this live session, sent as `cost` on
+   * `usage_update` when `ACP_GLM_REPORT_COST` is on. Not persisted: a loaded
+   * session starts a new total.
+   */
+  cost: SessionCost;
   /**
    * Replay text for user messages whose stored content is not what the user
    * typed — a slash command expanded into its body, an image swapped for its
@@ -505,6 +512,8 @@ export class GlmAcpAgent implements Agent {
   private goalMaxTurns: GoalTurnLimit;
   /** Forward GLM reasoning to the client as agent_thought_chunk. Default on; disable with ACP_GLM_STREAM_THINKING=false. */
   private streamThinking: boolean;
+  /** Send the session's cumulative spend at API rates as `cost` on `usage_update`. Default off; enable with ACP_GLM_REPORT_COST=true. */
+  private reportCost: boolean;
   private clientCapabilities: ClientCapabilities | null = null;
   private sessionStore: SessionStore | null;
   private _visionClient: VisionMcpClient | null;
@@ -550,6 +559,7 @@ export class GlmAcpAgent implements Agent {
     this.connectMcpServers = this.mcpConnector;
     this.shutdownDrainTimeoutMs = options.shutdownDrainTimeoutMs ?? 4_000;
     this.streamThinking = process.env["ACP_GLM_STREAM_THINKING"]?.toLowerCase() !== "false";
+    this.reportCost = process.env["ACP_GLM_REPORT_COST"] === "true" || process.env["ACP_GLM_REPORT_COST"] === "1";
   }
 
   private get glm(): NonNullable<GlmAcpAgentOptions["glm"]> {
@@ -719,6 +729,7 @@ export class GlmAcpAgent implements Agent {
       thoughtLevel,
       commands: discoverSlashCommands(params.cwd),
       goal: null,
+      cost: new SessionCost(this.reportCost),
       displayText: new WeakMap(),
       lifecycle,
       });
@@ -1817,6 +1828,7 @@ export class GlmAcpAgent implements Agent {
       thoughtLevel: resolveThoughtLevel(persisted.model, persisted.thoughtLevel ?? "max"),
       commands: discoverSlashCommands(params.cwd),
       goal: restoreGoal(persisted.goal, new Date().toISOString()),
+      cost: new SessionCost(this.reportCost),
       // Re-key onto the cloned messages: the parent's map is keyed by the
       // originals, which the fork no longer holds.
       displayText: deserializeRestoredDisplayText(
@@ -1966,6 +1978,8 @@ export class GlmAcpAgent implements Agent {
           thoughtLevel: resolveThoughtLevel(restoreSource.model, restoreSource.thoughtLevel ?? "max"),
           commands: discoverSlashCommands(params.cwd),
           goal: restoreGoal(restoreSource.goal, new Date().toISOString()),
+          // The client keeps the session id, so the running total carries over.
+          cost: original?.cost ?? new SessionCost(this.reportCost),
           displayText: deserializeRestoredDisplayText(
             restoreSource.messages,
             restoredMessages,
@@ -2569,19 +2583,21 @@ export class GlmAcpAgent implements Agent {
       if (!ownsPrompt()) return exited();
 
       let verdict;
+      const judgeModel = goal.judgeModel ?? session.model;
       try {
         verdict = await evaluateGoal(this.glm, {
           condition: goal.condition,
           rounds: goal.rounds,
           maxRounds: goal.maxRounds,
           messages: session.messages,
-          model: goal.judgeModel ?? session.model,
+          model: judgeModel,
           signal,
         });
       } catch (err) {
-        if (superseded() || !ownsPrompt()) return exited();
         // Failed attempts were billed too; count what they reported.
         const spent = err instanceof GoalJudgeUnavailableError ? err.usage : undefined;
+        session.cost.record(judgeModel, spent);
+        if (superseded() || !ownsPrompt()) return exited();
         addGoalTokens(goal, spent);
         usage = mergeUsage(usage, spent);
         return this.pauseGoal(
@@ -2592,6 +2608,7 @@ export class GlmAcpAgent implements Agent {
         );
       }
       addGoalTokens(goal, verdict.usage);
+      session.cost.record(judgeModel, verdict.usage);
       usage = mergeUsage(usage, verdict.usage);
       goal.lastVerdict = verdict.verdict;
       goal.lastReason = verdict.reason;
@@ -2775,10 +2792,12 @@ export class GlmAcpAgent implements Agent {
       let turnUsage: Usage | undefined;
       let usageCommitted = false;
       let cancelledDuringStream = false;
+      const requestModel = session.model;
       const commitTurnUsage = (): void => {
         if (usageCommitted) return;
         usageCommitted = true;
         addUsage(turnUsage);
+        session.cost.record(requestModel, turnUsage);
       };
 
       let retryTurn = false;
@@ -2890,12 +2909,14 @@ export class GlmAcpAgent implements Agent {
         // Unlike the summed `usage` on the prompt response, this does not re-count history.
         // Skipped without a prompt count (partial usage), which would under-report `used`.
         // Best-effort: a cancel during delivery must not skip recording the streamed reply.
+        const cost = session.cost.reported;
         await safeSessionUpdate(promptConnection, {
           sessionId,
           update: {
             sessionUpdate: "usage_update",
             used: turnUsage.inputTokens + turnUsage.outputTokens,
             size: getContextWindow(session.model),
+            ...(cost ? { cost } : {}),
           },
         });
       }
