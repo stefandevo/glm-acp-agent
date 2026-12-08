@@ -11,7 +11,8 @@ interface ApiRate {
  * Z.AI's published API prices for the advertised models that the pricing page
  * lists (https://docs.z.ai/guides/overview/pricing). A model missing here —
  * `glm-5-turbo`, which that page does not list, or a custom
- * `ACP_GLM_AVAILABLE_MODELS` id — is never priced.
+ * `ACP_GLM_AVAILABLE_MODELS` id — is never priced. Every rate is a whole
+ * thousandth of a dollar, which keeps it a whole number of nano-dollars per token.
  */
 const API_RATES = new Map<string, ApiRate>([
   ["glm-5.4", { input: 1.4, cachedInput: 0.26, output: 4.4 }],
@@ -27,9 +28,14 @@ const API_RATES = new Map<string, ApiRate>([
 export function usageCostNanoUsd(model: string, usage: Usage): number | undefined {
   const rate = API_RATES.get(model);
   if (!rate) return undefined;
-  const nanoUsdPerToken = (usdPerMtok: number): number => Math.round(usdPerMtok * 1_000);
   // `inputTokens` includes the cached tokens, which bill at the lower rate.
   const cached = usage.cachedReadTokens ?? 0;
+  // A count the provider mangled would price badly, so it counts as no rate at all.
+  const counts = [usage.inputTokens, usage.outputTokens, cached];
+  if (cached > usage.inputTokens || !counts.every((count) => Number.isSafeInteger(count) && count >= 0)) {
+    return undefined;
+  }
+  const nanoUsdPerToken = (usdPerMtok: number): number => Math.round(usdPerMtok * 1_000);
   return (
     (usage.inputTokens - cached) * nanoUsdPerToken(rate.input) +
     cached * nanoUsdPerToken(rate.cachedInput) +

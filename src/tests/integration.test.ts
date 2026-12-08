@@ -25,7 +25,7 @@ import {
   type Client,
 } from "@agentclientprotocol/sdk";
 import { GlmAcpAgent } from "../protocol/agent.js";
-import type { GlmStreamChunk } from "../llm/glm-client.js";
+import { getContextWindow, type GlmStreamChunk } from "../llm/glm-client.js";
 
 /**
  * End-to-end style test: wire two `TransformStream`s together so that the
@@ -504,6 +504,7 @@ test("end-to-end: usage_update carries the session cost over the real SDK transp
     const clientConn = new ClientSideConnection(() => stub, b);
     await clientConn.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
     const session = await clientConn.newSession({ cwd: "/tmp", mcpServers: [] });
+    await clientConn.unstable_setSessionModel?.({ sessionId: session.sessionId, modelId: "glm-5.4" });
 
     await clientConn.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "hi" }] });
     await clientConn.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "again" }] });
@@ -514,8 +515,8 @@ test("end-to-end: usage_update carries the session cost over the real SDK transp
         .map((u) => u.update as Record<string, unknown>)
         .filter((update) => update.sessionUpdate === "usage_update"),
       [
-        { sessionUpdate: "usage_update", used: 1100, size: 1_000_000, cost: { amount: 0.00184, currency: "USD" } },
-        { sessionUpdate: "usage_update", used: 1100, size: 1_000_000, cost: { amount: 0.00368, currency: "USD" } },
+        { sessionUpdate: "usage_update", used: 1100, size: getContextWindow("glm-5.4"), cost: { amount: 0.00184, currency: "USD" } },
+        { sessionUpdate: "usage_update", used: 1100, size: getContextWindow("glm-5.4"), cost: { amount: 0.00368, currency: "USD" } },
       ]
     );
   } finally {

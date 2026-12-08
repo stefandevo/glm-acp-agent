@@ -416,7 +416,7 @@ The agent reads its configuration from environment variables, plus an optional c
 | `ACP_GLM_THINKING` | No | auto-detected | Force thinking mode `true` / `false` |
 | `ACP_GLM_STREAM_THINKING` | No | `true` | Forward reasoning tokens to the client as `agent_thought_chunk`; set `false` to keep reasoning off the wire (the model still thinks — only the client-side stream is silenced) |
 | `ACP_GLM_STREAM_IDLE_TIMEOUT_MS` | No | `300000` | Idle deadline in milliseconds for a stalled model-provider stream read; invalid values fall back to the default with a stderr warning. |
-| `ACP_GLM_REPORT_COST` | No | `false` | Set to `true` to add the session's cumulative spend at Z.AI's API prices to each `usage_update` as `cost`, in USD. An API-rate equivalent, not a bill. See [Session cost](#session-cost). |
+| `ACP_GLM_REPORT_COST` | No | `false` | Set to `true` or `1` to add the session's cumulative spend at Z.AI's API prices to each `usage_update` as `cost`, in USD. An API-rate equivalent, not a bill. See [Session cost](#session-cost). |
 | `ACP_GLM_SESSION_DIR` | No | `$XDG_STATE_HOME/glm-acp-agent/sessions` | Where session JSON files are persisted |
 | `ACP_GLM_DEBUG` | No | — | Set to `true` or `1` to enable verbose debug logging to stderr (shows model selection, API key resolution, tool calls, and usage stats) |
 | `XDG_CONFIG_HOME` | No | `~/.config` | Where the credentials file is read/written |
@@ -457,7 +457,7 @@ The Coding Plan endpoint serves `glm-5.4` under its own name. A request for it c
 
 Only models the Coding Plan endpoint serves **under their own name** are advertised. Several ids that used to be listed are now aliases: a request for `glm-5.2` or `glm-5.1` comes back with `"model": "glm-5.3"`, and `glm-4.5-air` comes back as `glm-4.7`. They still work, but advertising them would report a model you are not actually talking to. Z.AI's Coding Plan overview currently also claims `glm-5-turbo` and `glm-4.7` requests are routed to GLM-5.3-Flash; that has not been confirmed by a live probe here, so both ids stay in the picker. `glm-5v-turbo` is no longer on the Coding Plan allowlist — selecting it fails with business code `1311` ("subscription plan does not yet include access").
 
-The `usage_update` context size comes from a built-in per-model table; ids outside it (for example custom `ACP_GLM_AVAILABLE_MODELS` entries) report a 128K window, so the size can be wrong for them. With `ACP_GLM_REPORT_COST=true` each update also carries a `cost`; see [Session cost](#session-cost).
+The `usage_update` context size comes from a built-in per-model table; ids outside it (for example custom `ACP_GLM_AVAILABLE_MODELS` entries) report a 128K window, so the size can be wrong for them.
 
 `ACP_GLM_AVAILABLE_MODELS` lets you advertise any id you like, including the ones above. Custom ids sit outside the supported Coding Plan list — the endpoint rejects any model code Z.AI hasn't whitelisted (business code `1211`). The native-vision path is unchanged, so if your plan does include `glm-5v-turbo`, add it back with `ACP_GLM_AVAILABLE_MODELS` and image blocks still reach it as native `image_url` content parts.
 
@@ -504,10 +504,11 @@ Switching to a text-only model is rejected while retained conversation history c
 
 Set `ACP_GLM_REPORT_COST=true` to add a `cost` to each `usage_update`: the session's cumulative spend at Z.AI's [published API prices](https://docs.z.ai/guides/overview/pricing), in USD. It is what the same calls would have cost at pay-as-you-go rates. The Coding Plan is a flat subscription, so it is not a bill, which is why it is off by default.
 
-- **What counts:** every model call in the session, including `/goal` evaluator turns. A call is priced as uncached input × input + cached input × cached input + output × output, per 1M tokens.
+- **What counts:** every model call in the session, including `/goal` evaluator turns. A call is priced as uncached input × input + cached input × cached input + output × output, per 1M tokens. A call counts once Z.AI reports its usage, so one cancelled before that is not.
 - **Which models:** the advertised models on that pricing page: `glm-5.4`, `glm-5.3`, `glm-5.3-flash` and `glm-4.7`. A model with no published rate is never guessed: `glm-5-turbo` is not on the page, and neither is a custom `ACP_GLM_AVAILABLE_MODELS` id. Once such a call runs, the session total is incomplete, so `cost` is left out from then on.
 - **What a session is:** the total covers the live session and is not saved with it. It carries over a resume of the live session and starts again when the session is loaded from disk.
-- **Evaluator timing:** an evaluator call's spend joins the total on the next `usage_update`. When a goal ends on a verdict, that is the next prompt, because the evaluator runs after the last update of its round.
+
+The evaluator runs after the last update of its round, so each evaluation is followed by one more `usage_update` with the new `cost`, repeating the previous `used` and `size`. A final verdict's spend is therefore reported without another prompt.
 
 `used` and `size` stay the context window and do not change.
 
@@ -737,7 +738,7 @@ The test suite covers:
 - Content-block conversion (`text`, `resource_link`, embedded `resource`)
 - Token usage reporting on the `PromptResponse`
 - Per-request `usage_update` context usage, including skipped updates and cancellation during delivery
-- The opt-in `cost` on `usage_update`: off by default, cached against uncached input, models without a published rate, and the running total across prompts, evaluator turns and a session resume
+- The opt-in `cost` on `usage_update`: off by default, cached against uncached input, models without a published rate, the update after each evaluator turn, and the running total across prompts and a session resume
 - Coding Plan quota parsing, cache and stale behavior, bounded failures, `/usage` cancellation, and extension requests over the real ACP transport
 - Tool call lifecycle (`pending` → `in_progress` → `completed` / `failed`)
 - Agent-owned local file and shell tools that work without ACP `fs` / `terminal` client capabilities

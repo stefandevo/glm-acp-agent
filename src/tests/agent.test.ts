@@ -2390,13 +2390,20 @@ const costedTurn: GlmStreamChunk[] = [
   { done: true, stopReason: "stop" },
 ];
 
+/** A started agent on a session pinned to glm-5.4, the model the cost tests price. */
+async function costedAgent(steps: Array<GlmStreamChunk[]>, store: SessionStore | null = null, cwd = "/tmp") {
+  const conn = createConnectionStub();
+  const agent = new GlmAcpAgent(conn as never, { glm: makeStreamingGlm(steps), sessionStore: store });
+  await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+  const { sessionId } = await agent.newSession({ cwd, mcpServers: [] });
+  await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
+  return { conn, agent, sessionId };
+}
+
 test("usage_update carries cost only when ACP_GLM_REPORT_COST is true", async () => {
   const prev = process.env["ACP_GLM_REPORT_COST"];
   const prompt = async (): Promise<Array<Record<string, unknown>>> => {
-    const conn = createConnectionStub();
-    const agent = new GlmAcpAgent(conn as never, { glm: makeStreamingGlm([costedTurn]), sessionStore: null });
-    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
-    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    const { conn, agent, sessionId } = await costedAgent([costedTurn]);
     await agent.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] });
     return usageUpdates(conn);
   };
@@ -2421,22 +2428,23 @@ test("ACP_GLM_REPORT_COST=true reports a cumulative session cost with cached inp
   const dir = makeTempCwd();
   try {
     process.env["ACP_GLM_REPORT_COST"] = "true";
-    const conn = createConnectionStub();
-    const glm = makeStreamingGlm([
+    const { conn, agent, sessionId } = await costedAgent(
       [
-        { toolCall: { id: "a", name: "list_files", arguments: JSON.stringify({ path: "." }) } },
-        ...costedTurn.slice(0, 1),
-        { done: true, stopReason: "tool_calls" },
+        [
+          { toolCall: { id: "a", name: "list_files", arguments: JSON.stringify({ path: "." }) } },
+          ...costedTurn.slice(0, 1),
+          { done: true, stopReason: "tool_calls" },
+        ],
+        // 600 of the 1,000 input tokens come from the cache.
+        [
+          { usage: { inputTokens: 1000, outputTokens: 100, totalTokens: 1100, cachedReadTokens: 600 } },
+          ...costedTurn.slice(1),
+        ],
+        costedTurn,
       ],
-      [
-        { usage: { inputTokens: 1000, outputTokens: 100, totalTokens: 1100, cachedReadTokens: 600 } },
-        ...costedTurn.slice(1),
-      ],
-      costedTurn,
-    ]);
-    const agent = new GlmAcpAgent(conn as never, { glm, sessionStore: null });
-    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
-    const { sessionId } = await agent.newSession({ cwd: dir.cwd, mcpServers: [] });
+      null,
+      dir.cwd
+    );
 
     await agent.prompt({ sessionId, prompt: [{ type: "text", text: "first" }] });
     await agent.prompt({ sessionId, prompt: [{ type: "text", text: "second" }] });
@@ -2457,21 +2465,29 @@ test("ACP_GLM_REPORT_COST=true reports a cumulative session cost with cached inp
   }
 });
 
-test("ACP_GLM_REPORT_COST=true leaves cost out for a model with no published rate", async () => {
+test("ACP_GLM_REPORT_COST=true leaves cost out once a call runs on a model with no published rate", async () => {
   const prev = process.env["ACP_GLM_REPORT_COST"];
   try {
     process.env["ACP_GLM_REPORT_COST"] = "true";
-    const conn = createConnectionStub();
-    const agent = new GlmAcpAgent(conn as never, { glm: makeStreamingGlm([costedTurn]), sessionStore: null });
-    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
-    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    const { conn, agent, sessionId } = await costedAgent([costedTurn, costedTurn, costedTurn]);
+
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "priced" }] });
     await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5-turbo" });
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "unpriced" }] });
+    await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "priced again" }] });
 
-    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] });
-
-    // `used` and `size` are the context window, with or without a cost.
+    // `used` and `size` stay the context window. The total is missing the middle
+    // call's spend for good, so it is not reported again.
     assert.deepEqual(usageUpdates(conn), [
+      {
+        sessionUpdate: "usage_update",
+        used: 1100,
+        size: getContextWindow("glm-5.4"),
+        cost: { amount: 0.00184, currency: "USD" },
+      },
       { sessionUpdate: "usage_update", used: 1100, size: getContextWindow("glm-5-turbo") },
+      { sessionUpdate: "usage_update", used: 1100, size: getContextWindow("glm-5.4") },
     ]);
   } finally {
     if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
@@ -3798,11 +3814,7 @@ test("the session cost carries over a resume of the live session and starts over
   const { store, cleanup } = makeTempStore();
   try {
     process.env["ACP_GLM_REPORT_COST"] = "true";
-    const conn = createConnectionStub();
-    const glm = makeStreamingGlm([costedTurn, costedTurn, costedTurn]);
-    const agent = new GlmAcpAgent(conn as never, { glm, sessionStore: store });
-    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
-    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    const { conn, agent, sessionId } = await costedAgent([costedTurn, costedTurn], store);
 
     await agent.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] });
     await agent.resumeSession({ sessionId, cwd: "/tmp", mcpServers: [] });
@@ -3818,7 +3830,7 @@ test("the session cost carries over a resume of the live session and starts over
     // The total is not saved with the session, so a load from disk starts a new one.
     await agent.closeSession({ sessionId });
     const reloaded = createConnectionStub();
-    const agent2 = new GlmAcpAgent(reloaded as never, { glm, sessionStore: store });
+    const agent2 = new GlmAcpAgent(reloaded as never, { glm: makeStreamingGlm([costedTurn]), sessionStore: store });
     await agent2.loadSession({ sessionId, cwd: "/tmp", mcpServers: [] });
     await agent2.prompt({ sessionId, prompt: [{ type: "text", text: "again" }] });
     assert.deepEqual(
