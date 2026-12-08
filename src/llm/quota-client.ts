@@ -1,3 +1,4 @@
+import { CodingPlanConfigError, isPayAsYouGoUrl, resolveModelBaseUrl, resolveQuotaUrl } from "./coding-plan-region.js";
 import { resolveApiKey, resolveTeamSeat, type TeamSeat } from "./credentials.js";
 
 export interface QuotaWindow {
@@ -37,7 +38,6 @@ interface QuotaClientOptions {
   signal?: () => AbortSignal | undefined;
 }
 
-const DEFAULT_BASE_URL = "https://api.z.ai/api/coding/paas/v4";
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const MAX_WINDOWS = 64;
 // Opaque provider identifiers sent as header values: visible ASCII only, bounded.
@@ -147,15 +147,25 @@ function teamSeat(seat: TeamSeat): TeamIds | undefined {
   return { organizationId, projectId };
 }
 
-/** Only send quota credentials to supported provider origins, never an arbitrary model proxy. */
+/** Only send quota credentials to the accepted Coding Plan origin, never a pay-as-you-go path or another host. */
 function quotaUrl(baseUrl: string): string {
-  let url: URL;
-  try { url = new URL(baseUrl); } catch { throw new QuotaError("unsupportedEndpoint", "Quota lookup requires a supported Z.AI or Zhipu HTTPS endpoint."); }
-  if (url.protocol !== "https:" || url.username || url.password || url.port ||
-      !["api.z.ai", "open.bigmodel.cn", "dev.bigmodel.cn"].includes(url.hostname)) {
-    throw new QuotaError("unsupportedEndpoint", "Quota lookup is unavailable for this custom API endpoint.");
+  try {
+    const url = new URL(baseUrl);
+    if (isPayAsYouGoUrl(url)) {
+      throw new CodingPlanConfigError(
+        "Quota lookup refuses the pay-as-you-go endpoint and does not fall back to it.",
+      );
+    }
+    return resolveQuotaUrl(baseUrl);
+  } catch (err) {
+    if (err instanceof QuotaError) throw err;
+    throw new QuotaError(
+      "unsupportedEndpoint",
+      err instanceof CodingPlanConfigError
+        ? err.message
+        : "Quota lookup requires the selected Coding Plan endpoint.",
+    );
   }
-  return new URL("/api/monitor/usage/quota/limit", url.origin).href;
 }
 
 interface TeamProjectScan {
@@ -249,7 +259,7 @@ export class QuotaClient {
     let apiKey: string | undefined;
     let team: TeamIds | undefined;
     try {
-      url = quotaUrl(this.options.baseUrl?.() ?? process.env["ACP_GLM_BASE_URL"] ?? DEFAULT_BASE_URL);
+      url = quotaUrl(this.options.baseUrl?.() ?? resolveModelBaseUrl());
       apiKey = (this.options.resolveKey ?? resolveApiKey)();
       if (!apiKey) throw new QuotaError("missingCredentials", "Set Z_AI_API_KEY or run glm-acp-agent --setup to check quota.");
       team = teamSeat((this.options.resolveTeam ?? resolveTeamSeat)());
@@ -386,7 +396,9 @@ export class QuotaClient {
     // Never surface fetch errors, provider bodies, or credential-bearing URLs.
     const unavailable = error instanceof QuotaError
       ? { reason: error.reason, message: error.message }
-      : { reason: "requestFailed" as const, message: "Quota lookup failed or timed out. Try again later." };
+      : error instanceof CodingPlanConfigError
+        ? { reason: "unsupportedEndpoint" as const, message: error.message }
+        : { reason: "requestFailed" as const, message: "Quota lookup failed or timed out. Try again later." };
     const retain = previous?.windows.length && unavailable.reason !== "authenticationFailed";
     return {
       version: 1,

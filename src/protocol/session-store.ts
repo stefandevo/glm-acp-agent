@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { codingPlanInstanceId } from "../llm/coding-plan-region.js";
 import type { GlmMessage, ThoughtLevel } from "../llm/glm-client.js";
 import { isGoalState, type GoalState } from "./goal.js";
 
@@ -262,12 +263,15 @@ function parsePersistedSession(value: unknown, expectedSessionId: string): Persi
 }
 
 /** Resolve the directory we write session files to, honouring overrides. */
-function defaultSessionDir(): string {
+export function resolveSessionDir(): string {
   const explicit = process.env["ACP_GLM_SESSION_DIR"];
   if (explicit && explicit.length > 0) return explicit;
   const xdg = process.env["XDG_STATE_HOME"];
   const base = xdg && xdg.length > 0 ? xdg : join(homedir(), ".local", "state");
-  return join(base, "glm-acp-agent", "sessions");
+  const instance = codingPlanInstanceId();
+  return instance
+    ? join(base, "glm-acp-agent", "instances", instance, "sessions")
+    : join(base, "glm-acp-agent", "sessions");
 }
 
 /** Run `mapper` over `items` with at most `limit` in flight, preserving order. */
@@ -297,7 +301,7 @@ export class SessionStore {
   private failedSaves = new Map<string, unknown>();
   private flushPromise: Promise<void> | null = null;
 
-  constructor(dir: string = defaultSessionDir()) {
+  constructor(dir: string = resolveSessionDir()) {
     this.dir = dir;
   }
 

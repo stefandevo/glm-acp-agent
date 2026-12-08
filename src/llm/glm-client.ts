@@ -3,6 +3,7 @@ import type { ChatCompletionAssistantMessageParam, ChatCompletionMessageParam, C
 import type { ModelInfo, Usage } from "@agentclientprotocol/sdk";
 import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { TOOL_DEFINITIONS, type ToolDefinition } from "../tools/definitions.js";
+import { resolveModelBaseUrl } from "./coding-plan-region.js";
 import { resolveApiKey } from "./credentials.js";
 import { debug, error, warn } from "./logger.js";
 import { IncompleteModelStreamError, validateStreamCompletion } from "./stream-state.js";
@@ -275,8 +276,6 @@ interface ProviderPool {
   closed: boolean;
 }
 
-/** Default base URL for the Z.AI / Zhipu OpenAI-compatible API (Coding endpoint). */
-const DEFAULT_BASE_URL = "https://api.z.ai/api/coding/paas/v4";
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
 
 /** Default GLM model when neither client nor user has chosen one. */
@@ -430,7 +429,7 @@ export class GlmClient {
   private readonly streamIdleTimeoutMs: number;
 
   constructor() {
-    this.baseURL = process.env["ACP_GLM_BASE_URL"] ?? DEFAULT_BASE_URL;
+    this.baseURL = resolveModelBaseUrl();
     // 32768 leaves room for whole-file writes and GLM thinking tokens in the
     // same turn; reasoning counts against this cap, so a small value starves
     // the actual content and trips finish_reason=length ("output limit
@@ -555,16 +554,28 @@ export class GlmClient {
     });
   }
 
+  private assertSameCodingPlanHost(input: string | URL | Request): void {
+    const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const target = new URL(raw, this.baseURL);
+    const allowed = new URL(this.baseURL);
+    if (target.protocol !== allowed.protocol || target.hostname !== allowed.hostname) {
+      throw new Error(
+        "Coding Plan refused a model request to a different host. There is no cross-region or pay-as-you-go fallback.",
+      );
+    }
+  }
+
   private async fetchWithDispatcher(
     dispatcher: Dispatcher,
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> {
+    this.assertSameCodingPlanHost(input);
     const attempt = readRetryCount(init) + 1;
     try {
       const response = await undiciFetch(
         input as Parameters<typeof undiciFetch>[0],
-        { ...init, dispatcher } as Parameters<typeof undiciFetch>[1],
+        { ...init, dispatcher, redirect: "error" } as Parameters<typeof undiciFetch>[1],
       );
       if (!response.ok && isSdkRetryableStatus(response.status)) {
         warn(`provider request attempt ${attempt} failed: status=${response.status}`);

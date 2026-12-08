@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
+import { codingPlanInstanceId } from "./coding-plan-region.js";
 import { debug, maskSecret } from "./logger.js";
 
 /**
@@ -48,7 +49,10 @@ export interface TeamSeat {
 export function credentialsPath(): string {
   const xdg = process.env["XDG_CONFIG_HOME"];
   const base = xdg && xdg.length > 0 ? xdg : join(homedir(), ".config");
-  return join(base, "glm-acp-agent", "credentials.json");
+  const instance = codingPlanInstanceId();
+  return instance
+    ? join(base, "glm-acp-agent", "instances", instance, "credentials.json")
+    : join(base, "glm-acp-agent", "credentials.json");
 }
 
 /** Read the API key from the credentials file, returning undefined if absent. */

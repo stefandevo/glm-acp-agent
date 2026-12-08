@@ -23,6 +23,8 @@ export interface VisionMcpClient {
 
 export interface StdioVisionMcpClientOptions {
   apiKey: string;
+  /** Official platform switch. China Coding Plan is ZHIPU; Z.ai Coding Plan is ZAI. */
+  mode?: "ZHIPU" | "ZAI";
   /** Override the package spec for tests/pinning. Defaults to `@z_ai/mcp-server@latest`. */
   packageSpec?: string;
   /** Maximum time for Vision MCP initialization and tool discovery. */
@@ -184,7 +186,11 @@ export class StdioVisionMcpClient implements VisionMcpClient {
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawnFn(command, args, {
-        env: { ...process.env, Z_AI_API_KEY: this.opts.apiKey, Z_AI_MODE: "ZAI" },
+        env: {
+          ...process.env,
+          Z_AI_API_KEY: this.opts.apiKey,
+          Z_AI_MODE: this.opts.mode ?? "ZAI",
+        },
         windowsHide: true,
       });
     } catch (err) {

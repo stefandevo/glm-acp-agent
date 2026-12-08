@@ -5,6 +5,8 @@
  * `warn()` and `error()` always write to stderr regardless of the debug flag.
  */
 
+import { redactSecrets } from "./coding-plan-region.js";
+
 const DEBUG_ENABLED =
   typeof process === "object" &&
   typeof process.env === "object" &&
@@ -16,7 +18,8 @@ function timestamp(): string {
 
 function write(level: string, ...args: unknown[]): void {
   const prefix = `[glm-acp-agent] ${timestamp()} [${level}]`;
-  process.stderr.write(`${prefix} ${args.join(" ")}\n`);
+  const text = redactSecrets(args.map((arg) => typeof arg === "string" ? arg : String(arg)).join(" "));
+  process.stderr.write(`${prefix} ${text}\n`);
 }
 
 /** Log a debug message. Only writes when `ACP_GLM_DEBUG=true`. */
