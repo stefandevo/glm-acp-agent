@@ -55,7 +55,10 @@ export const CODING_PLAN_PROFILES = {
 const PAY_AS_YOU_GO = /^\/api\/paas\/v4(?:\/|$)/;
 const INSTANCE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 export const CODING_PLAN_REGION_CAPABILITY = "glm-coding-plan-region-v1";
-export const CODING_PLAN_PATCH_BASE = "358acd0e337e679ac640b19225868c0243cabbac";
+/** Parent of the region patch. This is not the commit that should be compiled. */
+export const CODING_PLAN_PATCH_PARENT = "358acd0e337e679ac640b19225868c0243cabbac";
+/** @deprecated Same value as CODING_PLAN_PATCH_PARENT. Not a build SHA. */
+export const CODING_PLAN_PATCH_BASE = CODING_PLAN_PATCH_PARENT;
 
 export class CodingPlanConfigError extends Error {
   constructor(message: string) {
@@ -357,14 +360,16 @@ export function codingPlanRegionCapability(): {
   readonly regions: readonly CodingPlanRegionId[];
   readonly zread: false;
   readonly vision: "disabled";
-  readonly patchBase: typeof CODING_PLAN_PATCH_BASE;
+  readonly patchParent: typeof CODING_PLAN_PATCH_PARENT;
+  readonly patchBase: typeof CODING_PLAN_PATCH_PARENT;
 } {
   return {
     id: CODING_PLAN_REGION_CAPABILITY,
     regions: ["cn", "global"],
     zread: false,
     vision: "disabled",
-    patchBase: CODING_PLAN_PATCH_BASE,
+    patchParent: CODING_PLAN_PATCH_PARENT,
+    patchBase: CODING_PLAN_PATCH_PARENT,
   };
 }
 

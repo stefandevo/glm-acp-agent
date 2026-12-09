@@ -63,4 +63,6 @@ Z_AI_API_KEY=<china coding plan key>
 
 The global instance uses `ACP_GLM_REGION=global` and a Z.ai key, with a different instance id and directories. Model ids stay on `ACP_GLM_MODEL` and `ACP_GLM_AVAILABLE_MODELS`. The built-in advertised list is unchanged.
 
+`glm-coding-plan-region-v1` is the capability protocol marker. `patchParent` and `patchBase` are both the parent commit `358acd0e337e679ac640b19225868c0243cabbac`. Neither value is the commit to compile or an artifact hash. The build commit and the `dist/index.js` sha256 are recorded by the LunaCode build source note after this tree is committed.
+
 This repository is Apache-2.0. Copyright remains with the upstream authors; this region patch is offered under the same license.
