@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn, spawnSync as nodeSpawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { resolveVision } from "../llm/coding-plan-region.js";
 import { remapArguments, resolveToolName, type DiscoveredTool } from "./mcp-arg-remap.js";
 import {
   collectToolPages,
@@ -15,6 +16,40 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const CHILD_TERM_GRACE_MS = 250;
 const CHILD_KILL_SETTLE_MS = 500;
 const STDERR_TAIL_LIMIT = 16_384;
+const VISION_ENDPOINT_OVERRIDES = [
+  "Z_AI_BASE_URL",
+  "Z_AI_API_BASE",
+  "Z_AI_API_URL",
+  "ZHIPUAI_BASE_URL",
+  "ZHIPU_API_BASE",
+  "OPENAI_BASE_URL",
+  "OPENAI_API_BASE",
+  "ACP_GLM_BASE_URL",
+  "ACP_GLM_REGION",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+];
+
+/** The vision child gets the selected mode and key, not a parent endpoint override. */
+export function visionChildEnvironment(
+  parent: NodeJS.ProcessEnv,
+  apiKey: string,
+  mode: string | undefined,
+): NodeJS.ProcessEnv {
+  const resolved = mode ?? resolveVision(parent).mode;
+  if (!resolved) {
+    throw new Error("Vision MCP requires the selected Coding Plan region. It does not default to another region's mode.");
+  }
+  const env: NodeJS.ProcessEnv = { ...parent };
+  for (const name of VISION_ENDPOINT_OVERRIDES) delete env[name];
+  env["Z_AI_API_KEY"] = apiKey;
+  env["Z_AI_MODE"] = resolved;
+  return env;
+}
 
 export interface VisionMcpClient {
   callTool(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
@@ -186,11 +221,7 @@ export class StdioVisionMcpClient implements VisionMcpClient {
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawnFn(command, args, {
-        env: {
-          ...process.env,
-          Z_AI_API_KEY: this.opts.apiKey,
-          Z_AI_MODE: this.opts.mode ?? "ZAI",
-        },
+        env: visionChildEnvironment(process.env, this.opts.apiKey, this.opts.mode),
         windowsHide: true,
       });
     } catch (err) {

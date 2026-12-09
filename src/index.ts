@@ -22,9 +22,15 @@
  */
 import { startAgentRuntime } from "./protocol/connection.js";
 import { parseMaxTurnsFlag } from "./cli-args.js";
+import { codingPlanRegionCapability } from "./llm/coding-plan-region.js";
 import { runSetup } from "./setup.js";
 
 const args = process.argv.slice(2);
+
+if (args.includes("--print-coding-plan-capability")) {
+  process.stdout.write(`${JSON.stringify(codingPlanRegionCapability())}\n`);
+  process.exit(0);
+}
 
 if (args.includes("--setup")) {
   runSetup()
@@ -43,6 +49,7 @@ if (args.includes("--setup")) {
       "  glm-acp-agent           Start the ACP stdio loop (run by an ACP client)",
       "  glm-acp-agent --setup   Interactively store your Z.AI API key on disk",
       "  glm-acp-agent --max-turns <n>  Max model/tool turns per prompt",
+      "  glm-acp-agent --print-coding-plan-capability  Print the region-isolation capability and exit",
       "  glm-acp-agent --help    Show this message",
       "",
       "Environment variables:",

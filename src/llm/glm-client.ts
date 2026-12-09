@@ -558,7 +558,14 @@ export class GlmClient {
     const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const target = new URL(raw, this.baseURL);
     const allowed = new URL(this.baseURL);
-    if (target.protocol !== allowed.protocol || target.hostname !== allowed.hostname) {
+    if (
+      target.protocol !== allowed.protocol ||
+      target.hostname !== allowed.hostname ||
+      target.port !== allowed.port ||
+      target.username !== "" ||
+      target.password !== "" ||
+      target.pathname.includes("/api/paas/")
+    ) {
       throw new Error(
         "Coding Plan refused a model request to a different host. There is no cross-region or pay-as-you-go fallback.",
       );

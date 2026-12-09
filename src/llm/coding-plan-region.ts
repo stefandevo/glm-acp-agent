@@ -1,3 +1,7 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
 /**
  * GLM Coding Plan regions.
  *
@@ -50,6 +54,7 @@ export const CODING_PLAN_PROFILES = {
 
 const PAY_AS_YOU_GO = /^\/api\/paas\/v4(?:\/|$)/;
 const INSTANCE_ID = /^[A-Za-z0-9._-]{1,64}$/;
+export const CODING_PLAN_REGION_CAPABILITY = "glm-coding-plan-region-v1";
 
 export class CodingPlanConfigError extends Error {
   constructor(message: string) {
@@ -110,6 +115,10 @@ export function codingPlanProfile(region: CodingPlanRegionId): CodingPlanProfile
 }
 
 function parseUrl(value: string, label: string): URL {
+  const probe = value.toLowerCase();
+  if (/[\s\\@]/.test(value) || probe.includes("%00") || probe.includes("%0a") || probe.includes("%0d")) {
+    throw new CodingPlanConfigError(`${label} contains a hostname or credential bypass.`);
+  }
   let url: URL;
   try {
     url = new URL(value);
@@ -118,6 +127,9 @@ function parseUrl(value: string, label: string): URL {
   }
   if (url.username || url.password) {
     throw new CodingPlanConfigError(`${label} must not embed credentials.`);
+  }
+  if (url.hostname.endsWith(".") || url.hostname.includes("%")) {
+    throw new CodingPlanConfigError(`${label} uses a hostname that can bypass the region check.`);
   }
   return url;
 }
@@ -148,7 +160,7 @@ function assertNotPayAsYouGo(url: URL, label: string): void {
 /** Model calls. Explicit ACP_GLM_BASE_URL must be this region's Coding Plan URL or a loopback mock. */
 export function resolveModelEndpoint(env?: NodeJS.ProcessEnv): ResolvedModelEndpoint {
   const source = envOf(env);
-  const region = resolveCodingPlanRegion(source);
+  const region = enforceInstanceRegionBinding(source);
   const profile = codingPlanProfile(region);
   const override = trim(source["ACP_GLM_BASE_URL"]);
   if (!override) {
@@ -278,6 +290,51 @@ export function codingPlanToolStatus(env?: NodeJS.ProcessEnv): readonly CodingPl
   ];
 }
 
+function configHome(env: NodeJS.ProcessEnv): string {
+  const xdg = trim(env["XDG_CONFIG_HOME"]);
+  return xdg && xdg.length > 0 ? xdg : join(homedir(), ".config");
+}
+
+export function instanceRegionPath(env?: NodeJS.ProcessEnv): string | undefined {
+  const source = envOf(env);
+  const instance = codingPlanInstanceId(source);
+  return instance
+    ? join(configHome(source), "glm-acp-agent", "instances", instance, "region")
+    : undefined;
+}
+
+/**
+ * An instance directory is bound to one region on first use.
+ * A later ACP_GLM_REGION, including one inherited from a parent process, cannot retarget that key.
+ */
+export function enforceInstanceRegionBinding(env?: NodeJS.ProcessEnv): CodingPlanRegionId {
+  const source = envOf(env);
+  const region = resolveCodingPlanRegion(source);
+  const path = instanceRegionPath(source);
+  if (!path) return region;
+  mkdirSync(dirname(path), { recursive: true });
+  let stored: string | undefined;
+  try {
+    stored = readFileSync(path, "utf8").trim();
+  } catch {
+    stored = undefined;
+  }
+  if (!stored) {
+    try {
+      writeFileSync(path, `${region}\n`, { flag: "wx" });
+      return region;
+    } catch {
+      stored = readFileSync(path, "utf8").trim();
+    }
+  }
+  if (stored !== region) {
+    throw new CodingPlanConfigError(
+      `Instance ${codingPlanInstanceId(source)} is bound to ${stored}. ACP_GLM_REGION=${region} is refused, including a value inherited from a parent process.`,
+    );
+  }
+  return region;
+}
+
 export function codingPlanInstanceId(env?: NodeJS.ProcessEnv): string | undefined {
   const raw = trim(envOf(env)["ACP_GLM_INSTANCE_ID"]);
   if (!raw) return undefined;
@@ -289,13 +346,23 @@ export function codingPlanInstanceId(env?: NodeJS.ProcessEnv): string | undefine
   return raw;
 }
 
+export function codingPlanRegionCapability(): {
+  readonly id: typeof CODING_PLAN_REGION_CAPABILITY;
+  readonly regions: readonly CodingPlanRegionId[];
+  readonly zread: false;
+} {
+  return { id: CODING_PLAN_REGION_CAPABILITY, regions: ["cn", "global"], zread: false };
+}
+
 /** Replace the live API key and bearer tokens before anything is written to stderr. */
 export function redactSecrets(text: string, env?: NodeJS.ProcessEnv): string {
   const source = envOf(env);
   let out = text;
   for (const name of ["Z_AI_API_KEY", "Z_AI_ORGANIZATION_ID", "Z_AI_PROJECT_ID"]) {
     const secret = source[name];
-    if (secret && secret.length >= 6) out = out.split(secret).join("****");
+    if (secret && secret.length >= 4) out = out.split(secret).join("****");
   }
-  return out.replace(/Bearer\s+\S+/gi, "Bearer ****");
+  return out
+    .replace(/Bearer\s+\S+/gi, "Bearer ****")
+    .replace(/((?:api[_-]?key|access[_-]?token|secret)=)[^&\s]+/gi, "$1****");
 }

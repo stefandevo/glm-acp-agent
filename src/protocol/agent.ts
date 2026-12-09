@@ -103,7 +103,7 @@ import {
 import { GoalJudgeUnavailableError, evaluateGoal } from "./goal-evaluator.js";
 import { isDeclinedAskResult } from "../tools/ask-question.js";
 import { StdioVisionMcpClient, type VisionMcpClient } from "../tools/vision-mcp-client.js";
-import { resolveVision } from "../llm/coding-plan-region.js";
+import { codingPlanRegionCapability, resolveVision } from "../llm/coding-plan-region.js";
 import { resolveApiKey } from "../llm/credentials.js";
 import { QuotaClient, formatQuotaUsage } from "../llm/quota-client.js";
 import { debug, error, isDebugEnabled } from "../llm/logger.js";
@@ -624,6 +624,7 @@ export class GlmAcpAgent implements Agent {
       agentCapabilities: {
         _meta: {
           "glm-acp-agent/usage": { version: 1, method: "_glm/usage" },
+          "glm-acp-agent/coding-plan-region": codingPlanRegionCapability(),
         },
         loadSession: true,
         mcpCapabilities: {
