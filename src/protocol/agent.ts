@@ -2607,7 +2607,7 @@ export class GlmAcpAgent implements Agent {
         const spent = err instanceof GoalJudgeUnavailableError ? err.usage : undefined;
         addGoalTokens(goal, spent);
         usage = mergeUsage(usage, spent);
-        await this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
+        void this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
         return this.pauseGoal(
           sessionId, session, promptConnection, signal,
           signal.aborted ? "cancelled" : "judge_unavailable",
@@ -2617,7 +2617,7 @@ export class GlmAcpAgent implements Agent {
       }
       addGoalTokens(goal, verdict.usage);
       usage = mergeUsage(usage, verdict.usage);
-      await this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
+      void this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
       goal.lastVerdict = verdict.verdict;
       goal.lastReason = verdict.reason;
       if (verdict.model) goal.lastJudgeModel = verdict.model;
@@ -2715,10 +2715,15 @@ export class GlmAcpAgent implements Agent {
   }
 
   /**
-   * Report the session cost an evaluator call just added. The evaluator runs
+   * Report how an evaluator call moved the session cost. The evaluator runs
    * after the last `usage_update` of its round, so that update's `used` and
    * `size` are repeated: the evaluator adds no context. Nothing is sent while
-   * cost reporting is off or the total did not move.
+   * cost reporting is off, no update was sent before, or the total did not
+   * move. An evaluator that leaves the total incomplete is reported the way
+   * the main loop reports it, by leaving `cost` out.
+   *
+   * Callers must not await it: a cancel or a newer prompt would then be able
+   * to land between an evaluation and its verdict.
    */
   private async reportCostUpdate(
     sessionId: string,
@@ -2728,10 +2733,10 @@ export class GlmAcpAgent implements Agent {
   ): Promise<void> {
     const cost = session.cost.reported;
     const last = session.lastUsageUpdate;
-    if (!cost || !last || cost.amount === costBefore) return;
+    if (!last || cost?.amount === costBefore) return;
     await safeSessionUpdate(promptConnection, {
       sessionId,
-      update: { sessionUpdate: "usage_update", ...last, cost },
+      update: { sessionUpdate: "usage_update", ...last, ...(cost ? { cost } : {}) },
     });
   }
 

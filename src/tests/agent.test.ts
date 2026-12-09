@@ -3844,6 +3844,60 @@ test("the session cost carries over a resume of the live session and starts over
   }
 });
 
+test("a slow cost update after an evaluation does not hold up the verdict", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const { store, cleanup } = makeTempStore();
+  let release: () => void = () => {};
+  // The evaluator is the call without tools.
+  const glm = {
+    async *streamChat(_messages: unknown, _signal?: AbortSignal, options?: { tools?: unknown }): AsyncGenerator<GlmStreamChunk> {
+      if (options?.tools === null) {
+        yield { text: '{"verdict":"met","reason":"npm test exits 0"}' };
+        yield { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } };
+      } else {
+        yield { text: "Suite is green." };
+        yield costedTurn[0]!;
+      }
+      yield { done: true, stopReason: "stop" };
+    },
+  };
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    const conn = createConnectionStub();
+    const deliver = conn.sessionUpdate.bind(conn);
+    let usageUpdates = 0;
+    let writing!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { writing = resolve; });
+    conn.sessionUpdate = async (params) => {
+      // The second usage_update is the cost update that follows the evaluation.
+      if ((params["update"] as { sessionUpdate: string }).sessionUpdate === "usage_update" && ++usageUpdates === 2) {
+        writing();
+        await blocked;
+      }
+      await deliver(params);
+    };
+    const agent = new GlmAcpAgent(conn as never, { glm, sessionStore: store });
+    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
+
+    const prompt = agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal all tests pass" }] });
+    await started;
+    await store.flush();
+    // The verdict is applied and saved while the cost update is still being written:
+    // waiting for the write would let a cancel land before the verdict is applied.
+    assert.equal(store.load(sessionId)?.goal?.status, "achieved");
+    release();
+    assert.equal((await prompt).stopReason, "end_turn");
+  } finally {
+    release();
+    cleanup();
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});
+
 test("unstable_forkSession works on a session that exists only on disk", async () => {
   const { store, cleanup } = makeTempStore();
   try {

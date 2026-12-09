@@ -504,11 +504,11 @@ Switching to a text-only model is rejected while retained conversation history c
 
 Set `ACP_GLM_REPORT_COST=true` to add a `cost` to each `usage_update`: the session's cumulative spend at Z.AI's [published API prices](https://docs.z.ai/guides/overview/pricing), in USD. It is what the same calls would have cost at pay-as-you-go rates. The Coding Plan is a flat subscription, so it is not a bill, which is why it is off by default.
 
-- **What counts:** every model call in the session, including `/goal` evaluator turns. A call is priced as uncached input × input + cached input × cached input + output × output, per 1M tokens. A call counts once Z.AI reports its usage, so one cancelled before that is not.
-- **Which models:** the advertised models on that pricing page: `glm-5.4`, `glm-5.3`, `glm-5.3-flash` and `glm-4.7`. A model with no published rate is never guessed: `glm-5-turbo` is not on the page, and neither is a custom `ACP_GLM_AVAILABLE_MODELS` id. Once such a call runs, or a call reports token counts that cannot be priced, the session total is incomplete, so `cost` is left out from then on.
-- **What a session is:** the total covers the live session and is not saved with it. It carries over a resume of the live session and starts again when the session is loaded from disk.
+- **What counts:** every model call in the session, including `/goal` evaluator turns. A call is priced as uncached input × input + cached input × cached input + output × output, per 1M tokens. A call counts once Z.AI reports its usage, so one cancelled before that, or one that ends without a usage frame, is not counted.
+- **Which models:** the advertised models on that pricing page: `glm-5.4`, `glm-5.3`, `glm-5.3-flash` and `glm-4.7`. A model with no published rate is never guessed: `glm-5-turbo` is not on the page, and neither is a custom `ACP_GLM_AVAILABLE_MODELS` id. Once such a call runs, or a call reports token counts that cannot be priced, the session total is incomplete, so `cost` is left out from then on. A client that keeps the last value it received goes on showing it.
+- **What a session is:** the total covers the live session and is not saved with it. It carries over a resume of the live session, starts again when the session is loaded from disk, and starts fresh in a fork.
 
-The evaluator runs after the last update of its round, so each completed evaluation sends one more `usage_update` with the new `cost`, repeating the previous `used` and `size`. A final verdict's spend is therefore reported without another prompt. A cancelled evaluation's spend still counts and is reported on the next update.
+The evaluator runs after the last update of its round, so each completed evaluation sends one more `usage_update`, repeating the previous `used` and `size`. It carries the new `cost`, or none once the total is incomplete. A final verdict's spend is therefore reported without another prompt. A cancelled evaluation's spend still counts and is reported on the next update.
 
 `used` and `size` stay the context window and do not change.
 

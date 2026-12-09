@@ -260,6 +260,30 @@ test("ACP_GLM_REPORT_COST=true counts what a failed evaluation reports", async (
   }
 });
 
+test("ACP_GLM_REPORT_COST=true reports an evaluator that ends cost reporting by leaving cost out", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const cwd = tempDir("glm-goal-cwd-");
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    const h = setup({ main: [{ text: "Suite is green." }], judge: [MET("npm test exits 0")] });
+    const { sessionId } = await h.agent.newSession({ cwd, mcpServers: [] });
+    await h.agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
+
+    // glm-5-turbo has no published rate, so the evaluator leaves the total incomplete.
+    await h.agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal --judge glm-5-turbo all tests pass" }] });
+
+    // The update after it still goes out, as the main loop's does after a switch to an unpriced model.
+    assert.deepEqual(usageUpdates(h), [
+      { sessionUpdate: "usage_update", used: 1100, size: 1_000_000, cost: { amount: 0.00184, currency: "USD" } },
+      { sessionUpdate: "usage_update", used: 1100, size: 1_000_000 },
+    ]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});
+
 test("the goal persists, survives session/load with its counters reset, and resumes", async () => {
   const cwd = tempDir("glm-goal-cwd-");
   const dir = tempDir("glm-goal-store-");
