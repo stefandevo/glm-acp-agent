@@ -174,9 +174,11 @@ command or skill with that name. Arguments and attachments produce usage guidanc
 Quota queries use the existing `Z_AI_API_KEY` / `--setup` credentials and
 `GET /api/monitor/usage/quota/limit`, the endpoint used by
 [Z.AI's official usage plugin](https://github.com/zai-org/zai-coding-plugins/blob/main/plugins/glm-plan-usage/skills/usage-query-skill/scripts/query-usage.mjs).
-The origin follows `ACP_GLM_BASE_URL`: only HTTPS on `api.z.ai`,
-`open.bigmodel.cn`, and `dev.bigmodel.cn` is supported. Custom proxies, custom
-ports, and redirects are rejected for quota lookup; no key is sent to them.
+The origin follows the selected Coding Plan region. `ACP_GLM_REGION=cn` uses
+`open.bigmodel.cn`. The default `global` region uses `api.z.ai`. Quota is
+requested only on that origin. Pay-as-you-go `/api/paas/v4`, the other region's
+host, custom proxies, custom ports, and redirects are rejected. No key is sent
+to them, and the agent does not fall back to another endpoint.
 This does not change model endpoint configuration.
 
 #### Team-seat API keys
@@ -401,7 +403,9 @@ The agent reads its configuration from environment variables, plus an optional c
 | `Z_AI_PROJECT_ID` | No | — | Team-seat project ID override (`projectType: 2`), used only for quota lookup. Set together with `Z_AI_ORGANIZATION_ID`. |
 | `ACP_GLM_MODEL` | No | `glm-5.4` | Default GLM model for new sessions |
 | `ACP_GLM_AVAILABLE_MODELS` | No | built-in list | Comma-separated list of model ids advertised in `session/set_model` |
-| `ACP_GLM_BASE_URL` | No | `https://api.z.ai/api/coding/paas/v4` | Override the API base URL |
+| `ACP_GLM_REGION` | No | `global` | `cn` for BigModel China Coding Plan (`open.bigmodel.cn`, Vision `Z_AI_MODE=ZHIPU`). `global` for Z.ai (`api.z.ai`, Vision `Z_AI_MODE=ZAI`). A China key is not sent to Z.ai, and a Z.ai key is not sent to BigModel. |
+| `ACP_GLM_BASE_URL` | No | region Coding Plan URL | Must be that region's `https://…/api/coding/paas/v4` URL, or a loopback mock. Pay-as-you-go URLs and the other region are refused. |
+| `ACP_GLM_INSTANCE_ID` | No | — | Isolates the credentials file and the default session directory for one provider instance. |
 | `ACP_GLM_MAX_TOKENS` | No | `32768` | Cap on `max_tokens` for each completion. Invalid values fall back to the default with a stderr warning. |
 | `ACP_GLM_MAX_TURNS` | No | `100` | Max model turns per prompt (also settable via `--max-turns`). The final turn's tool calls still run and their results are saved |
 | `ACP_GLM_GOAL_MAX_ROUNDS` | No | `20` | Continuation rounds a `/goal` may run per activation before it pauses itself. Invalid values fall back to the default with a stderr warning. |
@@ -416,7 +420,7 @@ The agent reads its configuration from environment variables, plus an optional c
 | `ACP_GLM_THINKING` | No | auto-detected | Force thinking mode `true` / `false` |
 | `ACP_GLM_STREAM_THINKING` | No | `true` | Forward reasoning tokens to the client as `agent_thought_chunk`; set `false` to keep reasoning off the wire (the model still thinks — only the client-side stream is silenced) |
 | `ACP_GLM_STREAM_IDLE_TIMEOUT_MS` | No | `300000` | Idle deadline in milliseconds for a stalled model-provider stream read; invalid values fall back to the default with a stderr warning. |
-| `ACP_GLM_SESSION_DIR` | No | `$XDG_STATE_HOME/glm-acp-agent/sessions` | Where session JSON files are persisted |
+| `ACP_GLM_SESSION_DIR` | No | `$XDG_STATE_HOME/glm-acp-agent/sessions` | Session JSON directory. Set a distinct directory for each provider instance. `ACP_GLM_INSTANCE_ID` also separates the default directory. |
 | `ACP_GLM_DEBUG` | No | — | Set to `true` or `1` to enable verbose debug logging to stderr (shows model selection, API key resolution, tool calls, and usage stats) |
 | `XDG_CONFIG_HOME` | No | `~/.config` | Where the credentials file is read/written |
 

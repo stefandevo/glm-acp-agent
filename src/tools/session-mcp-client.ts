@@ -967,8 +967,12 @@ function waitForAbort<T>(
   });
 }
 
-function buildStdioEnv(server: McpServerStdio): NodeJS.ProcessEnv {
+const ISOLATED_FROM_CLIENT_MCP = ["Z_AI_API_KEY", "Z_AI_ORGANIZATION_ID", "Z_AI_PROJECT_ID"];
+
+export function buildStdioEnv(server: McpServerStdio): NodeJS.ProcessEnv {
   const env = { ...process.env };
+  // Client MCP processes do not receive the Coding Plan key unless that server sets it itself.
+  for (const name of ISOLATED_FROM_CLIENT_MCP) delete env[name];
   for (const entry of server.env) {
     env[entry.name] = entry.value;
   }

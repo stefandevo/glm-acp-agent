@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
+import { CodingPlanConfigError, codingPlanInstanceId } from "./coding-plan-region.js";
 import { debug, maskSecret } from "./logger.js";
 
 /**
@@ -48,7 +49,10 @@ export interface TeamSeat {
 export function credentialsPath(): string {
   const xdg = process.env["XDG_CONFIG_HOME"];
   const base = xdg && xdg.length > 0 ? xdg : join(homedir(), ".config");
-  return join(base, "glm-acp-agent", "credentials.json");
+  const instance = codingPlanInstanceId();
+  return instance
+    ? join(base, "glm-acp-agent", "instances", instance, "credentials.json")
+    : join(base, "glm-acp-agent", "credentials.json");
 }
 
 /** Read the API key from the credentials file, returning undefined if absent. */
@@ -113,6 +117,22 @@ export function resolveTeamSeat(): TeamSeat {
  * neither source has one set.
  */
 export function resolveApiKey(): string | undefined {
+  if (process.env["ACP_GLM_TEST_MODE"]?.trim() === "1") {
+    const testKey = process.env["ACP_GLM_TEST_API_KEY"]?.trim();
+    const productionKey = process.env["Z_AI_API_KEY"]?.trim();
+    if (!testKey) {
+      throw new CodingPlanConfigError(
+        "ACP_GLM_TEST_MODE requires ACP_GLM_TEST_API_KEY. The production key and credentials file are not read.",
+      );
+    }
+    if (productionKey && productionKey === testKey) {
+      throw new CodingPlanConfigError(
+        "ACP_GLM_TEST_MODE refused a test key that matches Z_AI_API_KEY.",
+      );
+    }
+    debug("resolveApiKey: source=test");
+    return testKey;
+  }
   const fromEnv = process.env["Z_AI_API_KEY"];
   if (typeof fromEnv === "string" && fromEnv.length > 0) {
     debug(`resolveApiKey: source=env key=${maskSecret(fromEnv)}`);

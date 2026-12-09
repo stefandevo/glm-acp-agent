@@ -5,6 +5,8 @@
  * `warn()` and `error()` always write to stderr regardless of the debug flag.
  */
 
+import { redactSecrets } from "./coding-plan-region.js";
+
 const DEBUG_ENABLED =
   typeof process === "object" &&
   typeof process.env === "object" &&
@@ -16,7 +18,8 @@ function timestamp(): string {
 
 function write(level: string, ...args: unknown[]): void {
   const prefix = `[glm-acp-agent] ${timestamp()} [${level}]`;
-  process.stderr.write(`${prefix} ${args.join(" ")}\n`);
+  const text = redactSecrets(args.map((arg) => typeof arg === "string" ? arg : String(arg)).join(" "));
+  process.stderr.write(`${prefix} ${text}\n`);
 }
 
 /** Log a debug message. Only writes when `ACP_GLM_DEBUG=true`. */
@@ -34,10 +37,9 @@ export function error(...args: unknown[]): void {
   write("ERROR", ...args);
 }
 
-/** Mask all but the last 4 characters of a string (e.g. API key). */
+/** Replace a credential with a fixed mask. No characters from the value are kept. */
 export function maskSecret(s: string): string {
-  if (s.length <= 4) return "****";
-  return "****" + s.slice(-4);
+  return s.length === 0 ? "" : "****";
 }
 
 /** Returns true when debug logging is active (`ACP_GLM_DEBUG=true`). */

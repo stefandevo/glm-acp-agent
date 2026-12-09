@@ -2,15 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { maskSecret } from "../llm/logger.js";
 
-test("maskSecret masks all but last 4 chars", () => {
-  assert.equal(maskSecret("abcdefgh"), "****efgh");
-});
-
-test("maskSecret returns **** for short strings", () => {
+test("maskSecret does not keep a suffix of the key", () => {
+  assert.equal(maskSecret("abcdefgh"), "****");
+  assert.equal(maskSecret("abcde"), "****");
   assert.equal(maskSecret("ab"), "****");
-  assert.equal(maskSecret("abcd"), "****");
-});
-
-test("maskSecret handles exactly 5 chars", () => {
-  assert.equal(maskSecret("abcde"), "****bcde");
+  assert.equal(maskSecret(""), "");
 });
