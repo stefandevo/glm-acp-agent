@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,6 +14,7 @@ import {
   resolveWebSearchTool,
 } from "../llm/coding-plan-region.js";
 import { QuotaClient } from "../llm/quota-client.js";
+import { resolveApiKey } from "../llm/credentials.js";
 import { resolveSessionDir } from "../protocol/session-store.js";
 import { buildStdioEnv } from "../tools/session-mcp-client.js";
 import { visionChildEnvironment } from "../tools/vision-mcp-client.js";
@@ -240,10 +241,80 @@ test("timeouts do not open a second region", async () => {
   }
 });
 
+test("production quota ignores proxy env and does not send the key there", async () => {
+  const proxy = await listen((_url, response) => {
+    response.writeHead(200).end("{}");
+  });
+  const primary = await listen((_url, response) => {
+    response.writeHead(200, { "content-type": "application/json" }).end("{}");
+  });
+  const saved = {
+    HTTP_PROXY: process.env["HTTP_PROXY"],
+    HTTPS_PROXY: process.env["HTTPS_PROXY"],
+    ALL_PROXY: process.env["ALL_PROXY"],
+  };
+  process.env["HTTP_PROXY"] = `http://127.0.0.1:${proxy.port}`;
+  process.env["HTTPS_PROXY"] = `http://127.0.0.1:${proxy.port}`;
+  process.env["ALL_PROXY"] = `http://127.0.0.1:${proxy.port}`;
+  try {
+    const client = new QuotaClient({
+      baseUrl: () => `http://127.0.0.1:${primary.port}/quota`,
+      resolveKey: () => SECRET,
+      resolveTeam: () => ({}),
+      cacheMs: 0,
+      timeoutMs: 1_000,
+    });
+    const snapshot = await client.getUsage();
+    assert.equal(snapshot.unavailable?.message?.includes(SECRET) ?? false, false);
+    assert.equal(proxy.hits.length, 0);
+    assert.equal(primary.hits.some((hit) => hit.includes(SECRET)), true);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    proxy.server.close();
+    primary.server.close();
+  }
+});
+
+test("test mode does not read the production key", () => {
+  const home = mkdtempSync(join(tmpdir(), "glm-test-mode-"));
+  mkdirSync(join(home, "glm-acp-agent"), { recursive: true });
+  writeFileSync(
+    join(home, "glm-acp-agent", "credentials.json"),
+    JSON.stringify({ z_ai_api_key: "file-prod-key" }),
+  );
+  withEnv({
+    ACP_GLM_TEST_MODE: "1",
+    ACP_GLM_TEST_API_KEY: "synthetic-test-key",
+    Z_AI_API_KEY: "prod-secret-value",
+    XDG_CONFIG_HOME: home,
+  }, () => {
+    assert.equal(resolveApiKey(), "synthetic-test-key");
+  });
+  withEnv({
+    ACP_GLM_TEST_MODE: "1",
+    ACP_GLM_TEST_API_KEY: undefined,
+    Z_AI_API_KEY: "prod-secret-value",
+    XDG_CONFIG_HOME: home,
+  }, () => {
+    assert.throws(() => resolveApiKey(), /ACP_GLM_TEST_API_KEY/);
+  });
+  withEnv({
+    ACP_GLM_TEST_MODE: "1",
+    ACP_GLM_TEST_API_KEY: "prod-secret-value",
+    Z_AI_API_KEY: "prod-secret-value",
+  }, () => {
+    assert.throws(() => resolveApiKey(), /matches Z_AI_API_KEY/);
+  });
+});
+
 test("diagnostics redact keys that are not bearer tokens", () => {
   const text = redactSecrets(
-    `Authorization: ${SECRET} api_key=${SECRET}`,
-    { Z_AI_API_KEY: SECRET },
+    `Authorization: ${SECRET} api_key=${SECRET} short=ab`,
+    { Z_AI_API_KEY: SECRET, Z_AI_PROJECT_ID: "ab" },
   );
   assert.equal(text.includes(SECRET), false);
+  assert.equal(text.includes("short=ab"), false);
 });

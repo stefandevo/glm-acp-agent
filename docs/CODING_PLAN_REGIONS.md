@@ -15,7 +15,7 @@ Checked against the vendor docs on 2026-12-08. Hosts are not inferred by string 
 | Quota | `https://open.bigmodel.cn/api/monitor/usage/quota/limit` | `https://api.z.ai/api/monitor/usage/quota/limit` |
 | Web search MCP | `https://open.bigmodel.cn/api/mcp/web_search_prime/mcp` | `https://api.z.ai/api/mcp/web_search_prime/mcp` |
 | Web reader MCP | `https://open.bigmodel.cn/api/mcp/web_reader/mcp` | `https://api.z.ai/api/mcp/web_reader/mcp` |
-| Vision | local `@z_ai/mcp-server`, `Z_AI_MODE=ZHIPU` | local `@z_ai/mcp-server`, `Z_AI_MODE=ZAI` |
+| Vision | disabled until a verified pin exists | disabled until a verified pin exists |
 
 Sources:
 
@@ -40,11 +40,13 @@ Give each provider instance its own values:
 - `ACP_GLM_REGION`
 - `ACP_GLM_INSTANCE_ID` or `XDG_CONFIG_HOME` and `ACP_GLM_SESSION_DIR`
 
-The credentials file and the default session directory include `ACP_GLM_INSTANCE_ID` when it is set. Client-supplied stdio MCP processes do not inherit `Z_AI_API_KEY` unless that MCP server sets the variable itself. Vision MCP receives the key because it is the official vision server, and only with the mode for the selected region.
+The credentials file and the default session directory include `ACP_GLM_INSTANCE_ID` when it is set. Client-supplied stdio MCP processes do not inherit `Z_AI_API_KEY` unless that MCP server sets the variable itself.
 
-A loopback `ACP_GLM_BASE_URL` is for a local mock. Web and vision tools stay off in that mode unless their endpoints are also loopback, or vision is explicitly allowed. The key is not sent to the public MCP hosts while the model call is pointed at a mock.
+Vision stays off. `@z_ai/mcp-server` has no verified pinned release in this tree, so the agent does not run `npx` with a floating spec on first use. Model, quota, web search, and web reader are unchanged. The documented modes remain `ZHIPU` for China and `ZAI` for Z.ai, and they are reported only so a future pinned release can use them.
 
-Logs replace the live API key and `Bearer` tokens with `****` before stderr output.
+A loopback `ACP_GLM_BASE_URL` is accepted only when `ACP_GLM_TEST_MODE=1`. Test mode reads `ACP_GLM_TEST_API_KEY` and does not read `Z_AI_API_KEY` or the credentials file. It refuses a test key that equals `Z_AI_API_KEY`. Without test mode, a loopback URL is rejected before a production key is sent. Web tools stay off while the model endpoint is a local mock. Quota and model requests use a direct dispatcher, so `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` are not a path for that key.
+
+Logs replace the whole API key and `Bearer` tokens with `****` before stderr output. No suffix of the key is kept.
 
 ## LunaCode
 

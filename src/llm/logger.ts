@@ -37,10 +37,9 @@ export function error(...args: unknown[]): void {
   write("ERROR", ...args);
 }
 
-/** Mask all but the last 4 characters of a string (e.g. API key). */
+/** Replace a credential with a fixed mask. No characters from the value are kept. */
 export function maskSecret(s: string): string {
-  if (s.length <= 4) return "****";
-  return "****" + s.slice(-4);
+  return s.length === 0 ? "" : "****";
 }
 
 /** Returns true when debug logging is active (`ACP_GLM_DEBUG=true`). */

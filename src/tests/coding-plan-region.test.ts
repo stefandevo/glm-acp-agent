@@ -44,7 +44,7 @@ test("default region stays on the Z.ai Coding Plan endpoint", () => {
     assert.equal(resolveModelBaseUrl(), GLOBAL);
     assert.equal(resolveWebSearchTool().endpoint, CODING_PLAN_PROFILES.global.webSearchMcp);
     assert.equal(resolveWebReaderTool().endpoint, CODING_PLAN_PROFILES.global.webReaderMcp);
-    assert.equal(resolveVision().mode, "ZAI");
+    assert.equal(resolveVision().enabled, false);
   });
 });
 
@@ -54,7 +54,7 @@ test("cn region uses the verified BigModel Coding Plan endpoints and ZHIPU visio
     assert.equal(resolveQuotaUrl(resolveModelBaseUrl()), "https://open.bigmodel.cn/api/monitor/usage/quota/limit");
     assert.equal(resolveWebSearchTool().endpoint, "https://open.bigmodel.cn/api/mcp/web_search_prime/mcp");
     assert.equal(resolveWebReaderTool().endpoint, "https://open.bigmodel.cn/api/mcp/web_reader/mcp");
-    assert.equal(resolveVision().mode, "ZHIPU");
+    assert.equal(resolveVision().enabled, false);
     assert.equal(codingPlanToolStatus().find((tool) => tool.id === "zread")?.enabled, false);
   });
 });
@@ -87,12 +87,21 @@ test("pay-as-you-go endpoints are refused with no fallback", () => {
   }
 });
 
-test("loopback mocks are allowed for the model and do not send web tools to a public host", () => {
+test("loopback mocks require test mode and do not send web tools to a public host", () => {
   withEnv({
     ACP_GLM_REGION: "cn",
     ACP_GLM_BASE_URL: "http://127.0.0.1:9/v4",
-    ACP_GLM_WEB_SEARCH_MCP_ENDPOINT: undefined,
+    ACP_GLM_TEST_MODE: undefined,
     Z_AI_API_KEY: SECRET,
+  }, () => {
+    assert.throws(() => resolveModelBaseUrl(), /production key is not sent/);
+    assert.throws(() => resolveModelBaseUrl(), (error: Error) => !error.message.includes(SECRET));
+  });
+  withEnv({
+    ACP_GLM_REGION: "cn",
+    ACP_GLM_BASE_URL: "http://127.0.0.1:9/v4",
+    ACP_GLM_TEST_MODE: "1",
+    ACP_GLM_WEB_SEARCH_MCP_ENDPOINT: undefined,
   }, () => {
     assert.equal(resolveModelBaseUrl(), "http://127.0.0.1:9/v4");
     assert.equal(resolveQuotaUrl(resolveModelBaseUrl()), "http://127.0.0.1:9/api/monitor/usage/quota/limit");

@@ -55,6 +55,7 @@ export const CODING_PLAN_PROFILES = {
 const PAY_AS_YOU_GO = /^\/api\/paas\/v4(?:\/|$)/;
 const INSTANCE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 export const CODING_PLAN_REGION_CAPABILITY = "glm-coding-plan-region-v1";
+export const CODING_PLAN_PATCH_BASE = "358acd0e337e679ac640b19225868c0243cabbac";
 
 export class CodingPlanConfigError extends Error {
   constructor(message: string) {
@@ -169,6 +170,11 @@ export function resolveModelEndpoint(env?: NodeJS.ProcessEnv): ResolvedModelEndp
   const url = parseUrl(override, "ACP_GLM_BASE_URL");
   assertNotPayAsYouGo(url, "ACP_GLM_BASE_URL");
   if (isLoopbackUrl(url)) {
+    if (trim(source["ACP_GLM_TEST_MODE"]) !== "1") {
+      throw new CodingPlanConfigError(
+        "ACP_GLM_BASE_URL loopback is only allowed when ACP_GLM_TEST_MODE=1. A production key is not sent to a local mock.",
+      );
+    }
     return { region, profile, href: withoutSlash(url.href), loopback: true };
   }
   if (url.protocol !== "https:" || url.port) {
@@ -263,18 +269,18 @@ export function resolveWebReaderTool(env?: NodeJS.ProcessEnv): WebToolResolution
 }
 
 export function resolveVision(env?: NodeJS.ProcessEnv): VisionResolution {
-  const source = envOf(env);
-  const model = resolveModelEndpoint(source);
-  if (trim(source["ACP_GLM_DISABLE_VISION"]) === "1") {
-    return { enabled: false, reason: "Vision MCP is disabled by ACP_GLM_DISABLE_VISION." };
+  let mode: VisionPlatformMode | undefined;
+  try {
+    mode = CODING_PLAN_PROFILES[resolveCodingPlanRegion(envOf(env))].visionMode;
+  } catch {
+    mode = undefined;
   }
-  if (model.loopback && trim(source["ACP_GLM_ALLOW_VISION_ON_LOOPBACK"]) !== "1") {
-    return {
-      enabled: false,
-      reason: "Vision MCP stays off while the model endpoint is a local mock, so the key is not handed to the public vision service.",
-    };
-  }
-  return { enabled: true, mode: model.profile.visionMode };
+  return {
+    enabled: false,
+    ...(mode ? { mode } : {}),
+    reason:
+      "Vision MCP stays off. @z_ai/mcp-server has no verified pinned release, so the agent does not run a floating npx package. Model, quota, web search, and web reader are unchanged.",
+  };
 }
 
 /** Zread is documented by Z.AI but is not wired here, so it stays disabled. */
@@ -350,8 +356,16 @@ export function codingPlanRegionCapability(): {
   readonly id: typeof CODING_PLAN_REGION_CAPABILITY;
   readonly regions: readonly CodingPlanRegionId[];
   readonly zread: false;
+  readonly vision: "disabled";
+  readonly patchBase: typeof CODING_PLAN_PATCH_BASE;
 } {
-  return { id: CODING_PLAN_REGION_CAPABILITY, regions: ["cn", "global"], zread: false };
+  return {
+    id: CODING_PLAN_REGION_CAPABILITY,
+    regions: ["cn", "global"],
+    zread: false,
+    vision: "disabled",
+    patchBase: CODING_PLAN_PATCH_BASE,
+  };
 }
 
 /** Replace the live API key and bearer tokens before anything is written to stderr. */
@@ -360,7 +374,7 @@ export function redactSecrets(text: string, env?: NodeJS.ProcessEnv): string {
   let out = text;
   for (const name of ["Z_AI_API_KEY", "Z_AI_ORGANIZATION_ID", "Z_AI_PROJECT_ID"]) {
     const secret = source[name];
-    if (secret && secret.length >= 4) out = out.split(secret).join("****");
+    if (secret && secret.length > 0) out = out.split(secret).join("****");
   }
   return out
     .replace(/Bearer\s+\S+/gi, "Bearer ****")

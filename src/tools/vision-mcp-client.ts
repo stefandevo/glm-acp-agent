@@ -1,5 +1,5 @@
-import { spawn as nodeSpawn, spawnSync as nodeSpawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { resolveVision } from "../llm/coding-plan-region.js";
+import { spawnSync as nodeSpawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { resolveModelBaseUrl, resolveVision } from "../llm/coding-plan-region.js";
 import { remapArguments, resolveToolName, type DiscoveredTool } from "./mcp-arg-remap.js";
 import {
   collectToolPages,
@@ -40,6 +40,7 @@ export function visionChildEnvironment(
   apiKey: string,
   mode: string | undefined,
 ): NodeJS.ProcessEnv {
+  resolveModelBaseUrl(parent);
   const resolved = mode ?? resolveVision(parent).mode;
   if (!resolved) {
     throw new Error("Vision MCP requires the selected Coding Plan region. It does not default to another region's mode.");
@@ -60,7 +61,7 @@ export interface StdioVisionMcpClientOptions {
   apiKey: string;
   /** Official platform switch. China Coding Plan is ZHIPU; Z.ai Coding Plan is ZAI. */
   mode?: "ZHIPU" | "ZAI";
-  /** Override the package spec for tests/pinning. Defaults to `@z_ai/mcp-server@latest`. */
+  /** Test-only package spec. Production never spawns this package. */
   packageSpec?: string;
   /** Maximum time for Vision MCP initialization and tool discovery. */
   initializationTimeoutMs?: number;
@@ -203,8 +204,13 @@ export class StdioVisionMcpClient implements VisionMcpClient {
   }
 
   private async startAndInitialize(): Promise<void> {
-    const packageSpec = this.opts.packageSpec ?? "@z_ai/mcp-server@latest";
-    const spawnFn = this.opts.spawn ?? nodeSpawn;
+    if (this.opts.spawn === undefined) {
+      throw new Error(
+        "Vision MCP is disabled. @z_ai/mcp-server is not pinned to a verified release, so a floating package is not started.",
+      );
+    }
+    const packageSpec = this.opts.packageSpec ?? "test-local@0.0.0";
+    const spawnFn = this.opts.spawn;
     const platform = this.opts.platform ?? process.platform;
     const isWindows = platform === "win32";
     if (isWindows && !isSafeNpmPackageSpec(packageSpec)) {

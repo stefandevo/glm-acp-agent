@@ -599,3 +599,11 @@ test("StdioVisionMcpClient rejects a rediscovered catalog with duplicate tool na
   await assert.rejects(callPromise, /duplicate tool name/i);
   await client.dispose();
 });
+
+test("StdioVisionMcpClient does not start an unpinned package", async () => {
+  const client = new StdioVisionMcpClient({ apiKey: "synthetic-test-key" });
+  await assert.rejects(
+    () => client.callTool("image_analysis", { image_source: "x" }),
+    /not pinned to a verified release/,
+  );
+});

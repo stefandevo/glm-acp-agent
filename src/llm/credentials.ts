@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
-import { codingPlanInstanceId } from "./coding-plan-region.js";
+import { CodingPlanConfigError, codingPlanInstanceId } from "./coding-plan-region.js";
 import { debug, maskSecret } from "./logger.js";
 
 /**
@@ -117,6 +117,22 @@ export function resolveTeamSeat(): TeamSeat {
  * neither source has one set.
  */
 export function resolveApiKey(): string | undefined {
+  if (process.env["ACP_GLM_TEST_MODE"]?.trim() === "1") {
+    const testKey = process.env["ACP_GLM_TEST_API_KEY"]?.trim();
+    const productionKey = process.env["Z_AI_API_KEY"]?.trim();
+    if (!testKey) {
+      throw new CodingPlanConfigError(
+        "ACP_GLM_TEST_MODE requires ACP_GLM_TEST_API_KEY. The production key and credentials file are not read.",
+      );
+    }
+    if (productionKey && productionKey === testKey) {
+      throw new CodingPlanConfigError(
+        "ACP_GLM_TEST_MODE refused a test key that matches Z_AI_API_KEY.",
+      );
+    }
+    debug("resolveApiKey: source=test");
+    return testKey;
+  }
   const fromEnv = process.env["Z_AI_API_KEY"];
   if (typeof fromEnv === "string" && fromEnv.length > 0) {
     debug(`resolveApiKey: source=env key=${maskSecret(fromEnv)}`);

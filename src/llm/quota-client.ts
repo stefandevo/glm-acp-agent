@@ -1,5 +1,21 @@
-import { CodingPlanConfigError, isPayAsYouGoUrl, resolveModelBaseUrl, resolveQuotaUrl } from "./coding-plan-region.js";
+import { Agent, fetch as undiciFetch } from "undici";
 import { resolveApiKey, resolveTeamSeat, type TeamSeat } from "./credentials.js";
+import { CodingPlanConfigError, isPayAsYouGoUrl, resolveModelBaseUrl, resolveQuotaUrl } from "./coding-plan-region.js";
+
+const directDispatcher = new Agent();
+
+function directFetch(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
+  const headers = init?.headers;
+  return undiciFetch(typeof input === "string" || input instanceof URL ? input : input.url, {
+    dispatcher: directDispatcher,
+    method: init?.method,
+    redirect: init?.redirect,
+    signal: init?.signal ?? undefined,
+    headers:
+      headers instanceof Headers ? Object.fromEntries(headers.entries()) : headers,
+    // undici Response lacks the DOM bytes() method, so the two Response types do not overlap.
+  }).then((response) => response as unknown as Response);
+}
 
 export interface QuotaWindow {
   id: string;
@@ -372,7 +388,7 @@ export class QuotaClient {
   }
 
   private async getJson(url: string, apiKey: string, signal: AbortSignal, team?: TeamIds): Promise<unknown> {
-    const response = await (this.options.fetch ?? fetch)(url, {
+    const response = await (this.options.fetch ?? directFetch)(url, {
       // The provider's official usage script sends the key without a Bearer prefix.
       // Team seats add the seat headers, as Z.AI's own desktop client does.
       headers: team

@@ -1458,7 +1458,7 @@ export class ToolExecutor {
         toolCallId,
         "image_analysis",
         args,
-        "Error: vision is not configured on this agent process. Vision MCP requires `npx` and the Z.AI Coding Plan."
+        "Error: vision is disabled. @z_ai/mcp-server has no verified pinned release, so image analysis is not started. Other Coding Plan tools are unchanged."
       );
     }
 
