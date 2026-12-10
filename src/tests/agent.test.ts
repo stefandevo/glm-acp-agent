@@ -3898,6 +3898,120 @@ test("a slow cost update after an evaluation does not hold up the verdict", asyn
   }
 });
 
+test("ACP_GLM_REPORT_COST=true stops reporting cost after a reply completes with no usage", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    const { conn, agent, sessionId } = await costedAgent([
+      [{ text: "no usage frame" }, { done: true, stopReason: "stop" }],
+      costedTurn,
+    ]);
+
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "first" }] });
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "second" }] });
+
+    // The first reply's spend is unknown, so the next update cannot claim a complete total.
+    assert.deepEqual(usageUpdates(conn), [
+      { sessionUpdate: "usage_update", used: 1100, size: getContextWindow("glm-5.4") },
+    ]);
+  } finally {
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});
+
+test("a cancel that lands as an evaluation finishes pauses the goal instead of applying its verdict", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const { store, cleanup } = makeTempStore();
+  let agent: GlmAcpAgent | undefined;
+  let sessionId = "";
+  const glm = {
+    async *streamChat(_messages: unknown, _signal?: AbortSignal, options?: { tools?: unknown }): AsyncGenerator<GlmStreamChunk> {
+      if (options?.tools === null) {
+        yield { text: '{"verdict":"met","reason":"npm test exits 0"}' };
+        yield { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } };
+        yield { done: true, stopReason: "stop" };
+        // The cancel arrives after the evaluator's last chunk and before its stream returns.
+        await agent!.cancel({ sessionId });
+        return;
+      }
+      yield { text: "Still running." };
+      yield costedTurn[0]!;
+      yield { done: true, stopReason: "stop" };
+    },
+  };
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    const conn = createConnectionStub();
+    agent = new GlmAcpAgent(conn as never, { glm, sessionStore: store });
+    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    ({ sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] }));
+    await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
+
+    const result = await agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal all tests pass" }] });
+
+    assert.equal(result.stopReason, "cancelled");
+    const goal = store.load(sessionId)?.goal;
+    assert.equal(goal?.status, "paused");
+    assert.equal(goal?.pauseReason, "cancelled");
+  } finally {
+    cleanup();
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});
+
+test("ACP_GLM_REPORT_COST=true does not repeat an older call's context after an evaluation", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const dir = makeTempCwd();
+  let mainCall = 0;
+  const glm = {
+    async *streamChat(_messages: unknown, _signal?: AbortSignal, options?: { tools?: unknown }): AsyncGenerator<GlmStreamChunk> {
+      if (options?.tools === null) {
+        yield { text: '{"verdict":"met","reason":"npm test exits 0"}' };
+        yield { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } };
+        yield { done: true, stopReason: "stop" };
+        return;
+      }
+      if (++mainCall === 1) {
+        yield { toolCall: { id: "a", name: "list_files", arguments: JSON.stringify({ path: "." }) } };
+        yield costedTurn[0]!;
+        yield { done: true, stopReason: "tool_calls" };
+        return;
+      }
+      // A frame with no prompt count measures no context, so it sends no update of its own.
+      yield { usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
+      yield { text: "Suite is green." };
+      yield { done: true, stopReason: "stop" };
+    },
+  };
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    const conn = createConnectionStub();
+    const agent = new GlmAcpAgent(conn as never, { glm, sessionStore: null });
+    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const { sessionId } = await agent.newSession({ cwd: dir.cwd, mcpServers: [] });
+    await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
+
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal all tests pass" }] });
+
+    // The round's last call measured no context: the update after the evaluation must
+    // not repeat the previous call's `used` and `size` for it.
+    assert.deepEqual(usageUpdates(conn), [
+      {
+        sessionUpdate: "usage_update",
+        used: 1100,
+        size: getContextWindow("glm-5.4"),
+        cost: { amount: 0.00184, currency: "USD" },
+      },
+    ]);
+  } finally {
+    dir.cleanup();
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});
+
 test("unstable_forkSession works on a session that exists only on disk", async () => {
   const { store, cleanup } = makeTempStore();
   try {

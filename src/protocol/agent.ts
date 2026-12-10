@@ -2598,8 +2598,11 @@ export class GlmAcpAgent implements Agent {
           messages: session.messages,
           model: judgeModel,
           signal,
-          // Each attempt is billed once it reports usage, even if a cancel ends the evaluation.
-          onAttemptUsage: (attemptUsage) => session.cost.record(judgeModel, attemptUsage),
+          // Each attempt is billed once it reports usage, even if a cancel ends
+          // the evaluation. One that completes without reporting any leaves the
+          // total incomplete.
+          onAttemptUsage: (attemptUsage) =>
+            attemptUsage ? session.cost.record(judgeModel, attemptUsage) : session.cost.unreported(),
         });
       } catch (err) {
         if (superseded() || !ownsPrompt()) return exited();
@@ -2614,6 +2617,12 @@ export class GlmAcpAgent implements Agent {
           signal.aborted ? undefined : err instanceof Error ? err.message : String(err),
           exited()
         );
+      }
+      // The evaluation finished, but the prompt may have been cancelled or
+      // superseded while its last chunks were arriving.
+      if (superseded() || !ownsPrompt()) return exited();
+      if (signal.aborted) {
+        return this.pauseGoal(sessionId, session, promptConnection, signal, "cancelled", undefined, exited());
       }
       addGoalTokens(goal, verdict.usage);
       usage = mergeUsage(usage, verdict.usage);
@@ -2827,11 +2836,15 @@ export class GlmAcpAgent implements Agent {
       let usageCommitted = false;
       let cancelledDuringStream = false;
       const requestModel = session.model;
-      const commitTurnUsage = (): void => {
+      // Each call owns the context snapshot an evaluation may repeat; an older call's must not outlive it.
+      session.lastUsageUpdate = undefined;
+      const commitTurnUsage = (completed: boolean): void => {
         if (usageCommitted) return;
         usageCommitted = true;
         addUsage(turnUsage);
-        session.cost.record(requestModel, turnUsage);
+        // A reply that completed without reporting usage leaves its spend out of the total.
+        if (turnUsage) session.cost.record(requestModel, turnUsage);
+        else if (completed) session.cost.unreported();
       };
 
       let retryTurn = false;
@@ -2900,7 +2913,7 @@ export class GlmAcpAgent implements Agent {
           }
         }
       } catch (err) {
-        commitTurnUsage();
+        commitTurnUsage(false);
         if (signal.aborted) {
           cancelledDuringStream = true;
         }
@@ -2937,7 +2950,7 @@ export class GlmAcpAgent implements Agent {
         continue;
       }
 
-      commitTurnUsage();
+      commitTurnUsage(!cancelledDuringStream);
       if (turnUsage && turnUsage.inputTokens > 0 && ownsPrompt() && !signal.aborted) {
         // Context now held for the next request: its prompt plus the reply just generated.
         // Unlike the summed `usage` on the prompt response, this does not re-count history.

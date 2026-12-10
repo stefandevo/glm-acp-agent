@@ -31,11 +31,13 @@ export function usageCostNanoUsd(model: string, usage: Usage): number | undefine
   // `inputTokens` includes the cached tokens, which bill at the lower rate.
   const cached = usage.cachedReadTokens ?? 0;
   // A count the provider mangled would price badly, so it counts as no rate at
-  // all. A reply without a prompt count is one: it would price as free input.
+  // all. That includes a frame with no prompt count, which would price as free
+  // input, and one whose total exceeds its parts, which hides some output.
   const counts = [usage.inputTokens, usage.outputTokens, cached];
   if (
     cached > usage.inputTokens ||
     (usage.inputTokens === 0 && usage.outputTokens > 0) ||
+    usage.totalTokens > usage.inputTokens + usage.outputTokens ||
     !counts.every((count) => Number.isSafeInteger(count) && count >= 0)
   ) {
     return undefined;
@@ -68,6 +70,15 @@ export class SessionCost {
     const nanoUsd = usageCostNanoUsd(model, usage);
     if (nanoUsd === undefined) this.complete = false;
     else this.nanoUsd += nanoUsd;
+  }
+
+  /**
+   * Note a call that completed without reporting any usage. Its spend is
+   * missing from the total, so the total is no longer reported. A call that
+   * was cancelled or failed is not one: that is documented as not counted.
+   */
+  unreported(): void {
+    if (this.enabled) this.complete = false;
   }
 
   /** The `cost` to send on `usage_update`, or `undefined` to leave it out. */

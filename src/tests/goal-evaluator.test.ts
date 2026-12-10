@@ -209,7 +209,7 @@ test("an abort during the judge call surfaces as the abort, not as an outage", a
 test("each attempt's usage is reported as it arrives, including the one a cancel cuts off", async () => {
   const controller = new AbortController();
   let attempt = 0;
-  const reported: Usage[] = [];
+  const reported: Array<Usage | undefined> = [];
   const judge: GoalJudgeClient = {
     async *streamChat() {
       attempt++;
@@ -238,4 +238,28 @@ test("each attempt's usage is reported as it arrives, including the one a cancel
     { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
     { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
   ]);
+});
+
+test("an attempt that completes with no usage is reported as missing, a failed one is not", async () => {
+  // The first reply is unparseable and reported no usage; the retry fails before reporting any.
+  let attempt = 0;
+  const reported: Array<Usage | undefined> = [];
+  const judge: GoalJudgeClient = {
+    async *streamChat() {
+      if (++attempt === 1) yield { text: "not a verdict" };
+      else throw new Error("socket hang up");
+    },
+  };
+  await assert.rejects(
+    evaluateGoal(judge, {
+      condition: "c",
+      rounds: 0,
+      maxRounds: 20,
+      messages: transcript,
+      model: "glm-5.4",
+      onAttemptUsage: (usage) => reported.push(usage),
+    }),
+    GoalJudgeUnavailableError
+  );
+  assert.deepEqual(reported, [undefined]);
 });
