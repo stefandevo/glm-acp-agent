@@ -148,13 +148,10 @@ export async function evaluateGoal(
     model: string;
     signal?: AbortSignal;
     /**
-     * Called when an attempt ends. It receives the attempt's usage, or
-     * `undefined` when a completed attempt reported none, so a cancelled
-     * evaluation's spend and a reply missing its counts are both known to the
-     * caller. A failed attempt that reported none is not passed on: nothing
-     * says it was billed.
+     * Receives each attempt's usage as it is reported, including before an
+     * abort, so a cancelled evaluation's spend is still known to the caller.
      */
-    onAttemptUsage?: (usage: Usage | undefined) => void;
+    onAttemptUsage?: (usage: Usage) => void;
   }
 ): Promise<GoalVerdictResult> {
   const judgeMessages = buildJudgeMessages(input);
@@ -167,9 +164,9 @@ export async function evaluateGoal(
   // Every attempt is billed, so their usage adds up even when a reply is
   // unparseable or the stream drops after reporting usage.
   let spent: Usage | undefined;
-  const countAttempt = (attemptUsage: Usage | undefined, completed: boolean): void => {
+  const countAttempt = (attemptUsage: Usage | undefined): void => {
     spent = mergeUsage(spent, attemptUsage);
-    if (attemptUsage || completed) input.onAttemptUsage?.(attemptUsage);
+    if (attemptUsage) input.onAttemptUsage?.(attemptUsage);
   };
   for (let attempt = 0; attempt < GOAL_JUDGE_ATTEMPTS; attempt++) {
     input.signal?.throwIfAborted();
@@ -184,12 +181,12 @@ export async function evaluateGoal(
         if (chunk.model) servedModel = chunk.model;
       }
     } catch (err) {
-      countAttempt(attemptUsage, false);
+      countAttempt(attemptUsage);
       input.signal?.throwIfAborted();
       lastFailure = err;
       continue;
     }
-    countAttempt(attemptUsage, true);
+    countAttempt(attemptUsage);
     const verdict = parseGoalVerdict(text);
     if (verdict) return { ...verdict, ...(spent ? { usage: spent } : {}), ...(servedModel ? { model: servedModel } : {}) };
     lastFailure = new Error(`reply was not a verdict: ${JSON.stringify(text.slice(0, 200))}`);

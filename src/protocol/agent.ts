@@ -2598,11 +2598,8 @@ export class GlmAcpAgent implements Agent {
           messages: session.messages,
           model: judgeModel,
           signal,
-          // Each attempt is billed once it reports usage, even if a cancel ends
-          // the evaluation. One that completes without reporting any leaves the
-          // total incomplete.
-          onAttemptUsage: (attemptUsage) =>
-            attemptUsage ? session.cost.record(judgeModel, attemptUsage) : session.cost.unreported(),
+          // Each attempt is billed once it reports usage, even if a cancel ends the evaluation.
+          onAttemptUsage: (attemptUsage) => session.cost.record(judgeModel, attemptUsage),
         });
       } catch (err) {
         if (superseded() || !ownsPrompt()) return exited();
@@ -2610,7 +2607,8 @@ export class GlmAcpAgent implements Agent {
         const spent = err instanceof GoalJudgeUnavailableError ? err.usage : undefined;
         addGoalTokens(goal, spent);
         usage = mergeUsage(usage, spent);
-        void this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
+        await this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
+        if (superseded() || !ownsPrompt()) return exited();
         return this.pauseGoal(
           sessionId, session, promptConnection, signal,
           signal.aborted ? "cancelled" : "judge_unavailable",
@@ -2618,15 +2616,16 @@ export class GlmAcpAgent implements Agent {
           exited()
         );
       }
-      // The evaluation finished, but the prompt may have been cancelled or
-      // superseded while its last chunks were arriving.
+      addGoalTokens(goal, verdict.usage);
+      usage = mergeUsage(usage, verdict.usage);
+      await this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
+      // The evaluation and its cost update both waited, so the prompt may have
+      // been cancelled or superseded before its verdict could be applied. A
+      // superseded prompt leaves the goal to its successor; a cancelled one pauses.
       if (superseded() || !ownsPrompt()) return exited();
       if (signal.aborted) {
         return this.pauseGoal(sessionId, session, promptConnection, signal, "cancelled", undefined, exited());
       }
-      addGoalTokens(goal, verdict.usage);
-      usage = mergeUsage(usage, verdict.usage);
-      void this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
       goal.lastVerdict = verdict.verdict;
       goal.lastReason = verdict.reason;
       if (verdict.model) goal.lastJudgeModel = verdict.model;
@@ -2731,8 +2730,8 @@ export class GlmAcpAgent implements Agent {
    * move. An evaluator that leaves the total incomplete is reported the way
    * the main loop reports it, by leaving `cost` out.
    *
-   * Callers must not await it: a cancel or a newer prompt would then be able
-   * to land between an evaluation and its verdict.
+   * Callers re-check cancellation and prompt ownership once it returns: the
+   * wait lets either land between an evaluation and its verdict.
    */
   private async reportCostUpdate(
     sessionId: string,
@@ -2838,13 +2837,11 @@ export class GlmAcpAgent implements Agent {
       const requestModel = session.model;
       // Each call owns the context snapshot an evaluation may repeat; an older call's must not outlive it.
       session.lastUsageUpdate = undefined;
-      const commitTurnUsage = (completed: boolean): void => {
+      const commitTurnUsage = (): void => {
         if (usageCommitted) return;
         usageCommitted = true;
         addUsage(turnUsage);
-        // A reply that completed without reporting usage leaves its spend out of the total.
-        if (turnUsage) session.cost.record(requestModel, turnUsage);
-        else if (completed) session.cost.unreported();
+        session.cost.record(requestModel, turnUsage);
       };
 
       let retryTurn = false;
@@ -2913,7 +2910,7 @@ export class GlmAcpAgent implements Agent {
           }
         }
       } catch (err) {
-        commitTurnUsage(false);
+        commitTurnUsage();
         if (signal.aborted) {
           cancelledDuringStream = true;
         }
@@ -2950,7 +2947,7 @@ export class GlmAcpAgent implements Agent {
         continue;
       }
 
-      commitTurnUsage(!cancelledDuringStream);
+      commitTurnUsage();
       if (turnUsage && turnUsage.inputTokens > 0 && ownsPrompt() && !signal.aborted) {
         // Context now held for the next request: its prompt plus the reply just generated.
         // Unlike the summed `usage` on the prompt response, this does not re-count history.

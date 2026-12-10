@@ -84,11 +84,3 @@ test("nothing is reported while cost reporting is off", () => {
   cost.record("glm-5.4", usage(1_000, 100));
   assert.equal(cost.reported, undefined);
 });
-
-test("a completed call that reports no usage ends cost reporting", () => {
-  const cost = new SessionCost(true);
-  cost.record("glm-5.4", usage(1_000, 100));
-  cost.unreported();
-  cost.record("glm-5.4", usage(1_000, 100));
-  assert.equal(cost.reported, undefined);
-});

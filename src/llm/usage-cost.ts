@@ -72,15 +72,6 @@ export class SessionCost {
     else this.nanoUsd += nanoUsd;
   }
 
-  /**
-   * Note a call that completed without reporting any usage. Its spend is
-   * missing from the total, so the total is no longer reported. A call that
-   * was cancelled or failed is not one: that is documented as not counted.
-   */
-  unreported(): void {
-    if (this.enabled) this.complete = false;
-  }
-
   /** The `cost` to send on `usage_update`, or `undefined` to leave it out. */
   get reported(): { amount: number; currency: string } | undefined {
     if (!this.enabled || !this.complete) return undefined;

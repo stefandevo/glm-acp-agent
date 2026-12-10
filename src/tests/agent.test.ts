@@ -3844,52 +3844,68 @@ test("the session cost carries over a resume of the live session and starts over
   }
 });
 
-test("a slow cost update after an evaluation does not hold up the verdict", async () => {
-  const prev = process.env["ACP_GLM_REPORT_COST"];
-  const { store, cleanup } = makeTempStore();
+/**
+ * A connection stub that holds the cost update after an evaluation (the second
+ * `usage_update`) until `release` is called, so a test can act during its write.
+ */
+function heldCostUpdate(): { conn: ConnectionStub; started: Promise<void>; release: () => void } {
+  const conn = createConnectionStub();
+  const deliver = conn.sessionUpdate.bind(conn);
+  let usageUpdates = 0;
   let release: () => void = () => {};
-  // The evaluator is the call without tools.
-  const glm = {
+  let writing!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const started = new Promise<void>((resolve) => { writing = resolve; });
+  conn.sessionUpdate = async (params) => {
+    if ((params["update"] as { sessionUpdate: string }).sessionUpdate === "usage_update" && ++usageUpdates === 2) {
+      writing();
+      await held;
+    }
+    await deliver(params);
+  };
+  return { conn, started, release };
+}
+
+/** One main call, then an evaluator that answers with `reply` on every attempt. */
+function goalScript(reply: string) {
+  return {
     async *streamChat(_messages: unknown, _signal?: AbortSignal, options?: { tools?: unknown }): AsyncGenerator<GlmStreamChunk> {
       if (options?.tools === null) {
-        yield { text: '{"verdict":"met","reason":"npm test exits 0"}' };
+        yield { text: reply };
         yield { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } };
-      } else {
-        yield { text: "Suite is green." };
-        yield costedTurn[0]!;
+        yield { done: true, stopReason: "stop" };
+        return;
       }
+      yield { text: "Still running." };
+      yield costedTurn[0]!;
       yield { done: true, stopReason: "stop" };
     },
   };
+}
+
+const MET_FIRST_TRY = '{"verdict":"met","reason":"npm test exits 0"}';
+
+test("a cancel during the cost update after an evaluation pauses the goal instead of applying its verdict", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const { store, cleanup } = makeTempStore();
+  const { conn, started, release } = heldCostUpdate();
   try {
     process.env["ACP_GLM_REPORT_COST"] = "true";
-    const conn = createConnectionStub();
-    const deliver = conn.sessionUpdate.bind(conn);
-    let usageUpdates = 0;
-    let writing!: () => void;
-    const blocked = new Promise<void>((resolve) => { release = resolve; });
-    const started = new Promise<void>((resolve) => { writing = resolve; });
-    conn.sessionUpdate = async (params) => {
-      // The second usage_update is the cost update that follows the evaluation.
-      if ((params["update"] as { sessionUpdate: string }).sessionUpdate === "usage_update" && ++usageUpdates === 2) {
-        writing();
-        await blocked;
-      }
-      await deliver(params);
-    };
-    const agent = new GlmAcpAgent(conn as never, { glm, sessionStore: store });
+    const agent = new GlmAcpAgent(conn as never, { glm: goalScript(MET_FIRST_TRY), sessionStore: store });
     await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
     const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
     await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
 
     const prompt = agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal all tests pass" }] });
     await started;
-    await store.flush();
-    // The verdict is applied and saved while the cost update is still being written:
-    // waiting for the write would let a cancel land before the verdict is applied.
-    assert.equal(store.load(sessionId)?.goal?.status, "achieved");
+    await agent.cancel({ sessionId });
     release();
-    assert.equal((await prompt).stopReason, "end_turn");
+    const result = await prompt;
+
+    assert.equal(result.stopReason, "cancelled");
+    const goal = store.load(sessionId)?.goal;
+    assert.equal(goal?.status, "paused");
+    assert.equal(goal?.pauseReason, "cancelled");
   } finally {
     release();
     cleanup();
@@ -3898,23 +3914,60 @@ test("a slow cost update after an evaluation does not hold up the verdict", asyn
   }
 });
 
-test("ACP_GLM_REPORT_COST=true stops reporting cost after a reply completes with no usage", async () => {
+test("a newer prompt during the cost update after an evaluation leaves the goal to it", async () => {
   const prev = process.env["ACP_GLM_REPORT_COST"];
+  const { store, cleanup } = makeTempStore();
+  const { conn, started, release } = heldCostUpdate();
   try {
     process.env["ACP_GLM_REPORT_COST"] = "true";
-    const { conn, agent, sessionId } = await costedAgent([
-      [{ text: "no usage frame" }, { done: true, stopReason: "stop" }],
-      costedTurn,
-    ]);
+    const agent = new GlmAcpAgent(conn as never, { glm: goalScript(MET_FIRST_TRY), sessionStore: store });
+    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
 
-    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "first" }] });
-    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "second" }] });
+    const superseded = agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal all tests pass" }] });
+    await started;
+    const successor = agent.prompt({ sessionId, prompt: [{ type: "text", text: "and tidy the imports" }] });
+    release();
+    const [oldResult, newResult] = await Promise.all([superseded, successor]);
 
-    // The first reply's spend is unknown, so the next update cannot claim a complete total.
-    assert.deepEqual(usageUpdates(conn), [
-      { sessionUpdate: "usage_update", used: 1100, size: getContextWindow("glm-5.4") },
-    ]);
+    assert.equal(oldResult.stopReason, "cancelled");
+    assert.equal(newResult.stopReason, "end_turn");
+    // The superseded prompt left the goal active, so the newer one carried it to its verdict.
+    assert.equal(store.load(sessionId)?.goal?.status, "achieved");
   } finally {
+    release();
+    cleanup();
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});
+
+test("a newer prompt during the cost update after a failed evaluation leaves the goal to it", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const { store, cleanup } = makeTempStore();
+  const { conn, started, release } = heldCostUpdate();
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    // Neither evaluator attempt is a verdict, so each evaluation pauses the goal as unavailable.
+    const agent = new GlmAcpAgent(conn as never, { glm: goalScript("not a verdict"), sessionStore: store });
+    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    await agent.unstable_setSessionModel({ sessionId, modelId: "glm-5.4" });
+
+    const superseded = agent.prompt({ sessionId, prompt: [{ type: "text", text: "/goal all tests pass" }] });
+    await started;
+    const successor = agent.prompt({ sessionId, prompt: [{ type: "text", text: "and tidy the imports" }] });
+    release();
+    await Promise.all([superseded, successor]);
+
+    // The superseded prompt did not pause the goal; the newer prompt's own evaluation did.
+    const goal = store.load(sessionId)?.goal;
+    assert.equal(goal?.status, "paused");
+    assert.equal(goal?.pauseReason, "judge_unavailable");
+  } finally {
+    release();
+    cleanup();
     if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
     else process.env["ACP_GLM_REPORT_COST"] = prev;
   }
