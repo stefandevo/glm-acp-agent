@@ -429,6 +429,51 @@ test("write_file routes through fs.writeTextFile when the client advertises it",
   }
 });
 
+function completedDiffs(conn: { updates: Array<Record<string, unknown>> }) {
+  return conn.updates
+    .map((payload) => payload["update"] as Record<string, unknown>)
+    .filter((update) => update["status"] === "completed")
+    .map((update) => update["content"]);
+}
+
+test("write_file reports the write as an ACP diff, with null oldText for a new file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "glm-executor-write-diff-"));
+  const path = join(dir, "out.txt");
+  const conn = createConnectionStub();
+  const exec = new ToolExecutor(conn as never, "s1", { fs: { readTextFile: true } });
+  try {
+    await exec.execute("tc1", "write_file", JSON.stringify({ path, content: "one\n" }));
+    await exec.execute("tc2", "write_file", JSON.stringify({ path, content: "two\n" }));
+    assert.deepEqual(completedDiffs(conn), [
+      [{ type: "diff", path, oldText: null, newText: "one\n" }],
+      [{ type: "diff", path, oldText: "one\n", newText: "two\n" }],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("edit_file reports the whole file before and after as an ACP diff", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "glm-executor-edit-diff-"));
+  const path = join(dir, "note.txt");
+  writeFileSync(path, "first\nsecond\nthird\n", "utf8");
+  const conn = createConnectionStub();
+  const exec = new ToolExecutor(conn as never, "s1", { fs: { readTextFile: true } });
+  try {
+    const result = await exec.execute(
+      "tc1",
+      "edit_file",
+      JSON.stringify({ path, old_text: "second", new_text: "2nd" })
+    );
+    assert.match(result.content, /edited successfully/);
+    assert.deepEqual(completedDiffs(conn), [
+      [{ type: "diff", path, oldText: "first\nsecond\nthird\n", newText: "first\n2nd\nthird\n" }],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("list_files and run_command execute in the agent process without terminal capability", async () => {
   const dir = mkdtempSync(join(tmpdir(), "glm-executor-local-"));
   writeFileSync(join(dir, "entry.txt"), "data", "utf8");
