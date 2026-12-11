@@ -90,7 +90,6 @@ const VALID_THOUGHT_LEVELS = new Set<ThoughtLevel>([
   "max",
 ]);
 const VALID_MESSAGE_ROLES = new Set(["system", "developer", "user", "assistant", "tool", "function"]);
-
 /** Max session files read concurrently while building the listing. */
 const LIST_METADATA_CONCURRENCY = 8;
 
