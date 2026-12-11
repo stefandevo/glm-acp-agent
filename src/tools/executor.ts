@@ -766,6 +766,14 @@ export class ToolExecutor {
       if (this.signal?.aborted) {
         return this.cancelledEditOutcome(toolCallId, "Write cancelled by turn.");
       }
+      // What the file held before, so the client can show the write as a diff.
+      // A file that does not exist yet is a creation (oldText null).
+      let previous: string | null = null;
+      try {
+        previous = await this.performRead(absolutePath);
+      } catch {
+        previous = null;
+      }
       await this.performWrite(absolutePath, content);
 
       await this.connection.sessionUpdate({
@@ -775,6 +783,7 @@ export class ToolExecutor {
           toolCallId,
           status: "completed",
           rawOutput: { success: true },
+          content: [{ type: "diff", path: absolutePath, oldText: previous, newText: content }],
         },
       });
 
@@ -1005,7 +1014,9 @@ export class ToolExecutor {
       if (this.signal?.aborted) {
         return this.cancelledEditOutcome(toolCallId, "Edit cancelled by turn.");
       }
-      await this.performWrite(absolutePath, latest.replace(oldText, () => newText));
+      // Whole file before and after, so the client's diff has real line numbers.
+      const updated = latest.replace(oldText, () => newText);
+      await this.performWrite(absolutePath, updated);
 
       await this.connection.sessionUpdate({
         sessionId: this.sessionId,
@@ -1014,6 +1025,7 @@ export class ToolExecutor {
           toolCallId,
           status: "completed",
           rawOutput: { success: true },
+          content: [{ type: "diff", path: absolutePath, oldText: latest, newText: updated }],
         },
       });
 
