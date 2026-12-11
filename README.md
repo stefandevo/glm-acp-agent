@@ -45,7 +45,7 @@ Built-in web tools use Coding Plan-compatible MCP endpoints, not the general `/a
 - **Configurable permissions** – `write_file`, `run_command`, `web_reader`, and non-local `image_analysis` behavior depends on the active session mode (prompts by default)
 - **Protocol-correct stop reasons** – maps model and runtime conditions to ACP `end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, and `cancelled`
 - **Protocol-correct tool statuses** – `pending` → `in_progress` → `completed` / `failed`
-- **Token usage reporting** – aggregated usage is returned on the `session/prompt` response; after each model request the agent also sends a `usage_update` (`used` = that request's prompt + completion tokens, `size` = the model's context window) so clients can show how full the context is
+- **Token usage reporting** – aggregated usage is returned on the `session/prompt` response; after each model request the agent also sends a `usage_update` (`used` = that request's prompt + completion tokens, `size` = the model's context window) so clients can show how full the context is. `ACP_GLM_REPORT_COST=true` also adds the session's cumulative spend at Z.AI's API prices as `cost` (see [Session cost](#session-cost))
 - **Coding Plan quota** – built-in `/usage` reports account allowance and reset times without a model call; clients can query the advertised `_glm/usage` extension
 
 ---
@@ -417,6 +417,7 @@ The agent reads its configuration from environment variables, plus an optional c
 | `ACP_GLM_THINKING` | No | auto-detected | Force thinking mode `true` / `false` |
 | `ACP_GLM_STREAM_THINKING` | No | `true` | Forward reasoning tokens to the client as `agent_thought_chunk`; set `false` to keep reasoning off the wire (the model still thinks — only the client-side stream is silenced) |
 | `ACP_GLM_STREAM_IDLE_TIMEOUT_MS` | No | `300000` | Idle deadline in milliseconds for a stalled model-provider stream read; invalid values fall back to the default with a stderr warning. |
+| `ACP_GLM_REPORT_COST` | No | `false` | Set to `true` or `1` to add the session's cumulative spend at Z.AI's API prices to each `usage_update` as `cost`, in USD. An API-rate equivalent, not a bill. See [Session cost](#session-cost). |
 | `ACP_GLM_SESSION_DIR` | No | `$XDG_STATE_HOME/glm-acp-agent/sessions` | Where session JSON files are persisted |
 | `ACP_GLM_DEBUG` | No | — | Set to `true` or `1` to enable verbose debug logging to stderr (shows model selection, API key resolution, tool calls, and usage stats) |
 | `XDG_CONFIG_HOME` | No | `~/.config` | Where the credentials file is read/written |
@@ -499,6 +500,20 @@ GLM-5.4 does not validate `reasoning_effort`. An unknown value returns HTTP 200 
 `ACP_GLM_PROMPT_IMAGES=false` still hides the image-attachment capability at session startup. With that flag set, clients should not offer image attachments at all.
 
 Switching to a text-only model is rejected while retained conversation history contains native images. Keep an image-capable model or start a text-only session with a textual description; images are never silently discarded or analyzed as part of a model switch. During an active prompt on a native-image model, wait for the turn to finish before switching to text-only capability. Other compatible selections affect subsequent model calls, while an in-flight call keeps its captured model and reasoning level. Restored histories receive the same compatibility check before a provider request.
+
+### Session cost
+
+Set `ACP_GLM_REPORT_COST=true` to add a `cost` to each `usage_update`: the session's cumulative spend at Z.AI's [published API prices](https://docs.z.ai/guides/overview/pricing), in USD. It is what the same calls would have cost at pay-as-you-go rates. The Coding Plan is a flat subscription, so it is not a bill, which is why it is off by default.
+
+- **What counts:** every model call in the session, including `/goal` evaluator turns. A call is priced as uncached input × input + cached input × cached input + output × output, per 1M tokens. A call that is cancelled before Z.AI reports its usage, or a reply that ends without a usage frame, is not counted.
+- **When `cost` stops:** a model with no published rate is never guessed. The table covers `glm-5.4`, `glm-5.3`, `glm-5.3-flash` and `glm-4.7`; `glm-5-turbo` is not on that pricing page, and a custom `ACP_GLM_AVAILABLE_MODELS` id is not in the table, so neither is priced. Once an unpriced call reports usage, or a call reports token counts that cannot be priced, the session total is incomplete and `cost` is left out from then on. A client that keeps the last value it received goes on showing it.
+- **What a session is:** the total covers the live session and is not saved with it. It carries over a resume of the live session, starts again when the session is loaded from disk, and starts fresh in a fork.
+
+The evaluator runs after the last update of its round, so a completed evaluation that moves the total sends one more `usage_update`, repeating the `used` and `size` that the round's last call measured. It carries the new `cost`, or none once the total is incomplete. That update is only sent when the round's last call reported a prompt count, since there is no context to repeat otherwise. A final verdict's spend is therefore reported without another prompt. A cancelled evaluation's spend still counts and is reported on the next update.
+
+`used` and `size` stay the context window and do not change.
+
+The rates sit in one table in `src/llm/usage-cost.ts`; update it when Z.AI changes a price.
 
 ### Vision MCP
 
@@ -680,7 +695,8 @@ src/
 ├── setup.ts                  # Interactive credential setup (`--setup`)
 ├── llm/
 │   ├── glm-client.ts         # OpenAI-compatible client for Z.AI / Zhipu AI
-│   └── credentials.ts        # API-key resolution (env var > credentials.json)
+│   ├── credentials.ts        # API-key resolution (env var > credentials.json)
+│   └── usage-cost.ts         # API-price table and the per-session running cost
 ├── protocol/
 │   ├── connection.ts         # Sets up the ACP stdio connection
 │   ├── agent.ts              # GlmAcpAgent – ACP protocol implementation
@@ -701,6 +717,7 @@ src/
     ├── goal.test.ts          # /goal grammar, state, and rendering
     ├── goal-evaluator.test.ts # Evaluator prompt, transcript window, and verdict parsing
     ├── goal-agent.test.ts    # The /goal loop end to end through GlmAcpAgent
+    ├── usage-cost.test.ts    # API-price table and the running session cost
     └── integration.test.ts   # End-to-end tests over the real ACP ndjson transport
 ```
 
@@ -722,6 +739,7 @@ The test suite covers:
 - Content-block conversion (`text`, `resource_link`, embedded `resource`)
 - Token usage reporting on the `PromptResponse`
 - Per-request `usage_update` context usage, including skipped updates and cancellation during delivery
+- The opt-in `cost` on `usage_update`: off by default, cached against uncached input, models without a published rate, the update after each evaluator turn, and the running total across prompts and a session resume
 - Coding Plan quota parsing, cache and stale behavior, bounded failures, `/usage` cancellation, and extension requests over the real ACP transport
 - Tool call lifecycle (`pending` → `in_progress` → `completed` / `failed`)
 - Agent-owned local file and shell tools that work without ACP `fs` / `terminal` client capabilities

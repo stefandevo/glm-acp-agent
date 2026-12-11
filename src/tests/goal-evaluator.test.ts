@@ -10,6 +10,7 @@ import {
   type GoalJudgeClient,
 } from "../protocol/goal-evaluator.js";
 import type { GlmMessage, GlmStreamChunk, StreamChatOptions } from "../llm/glm-client.js";
+import type { Usage } from "@agentclientprotocol/sdk";
 
 const transcript: GlmMessage[] = [
   { role: "system", content: "You are glm-acp-agent." },
@@ -203,4 +204,38 @@ test("an abort during the judge call surfaces as the abort, not as an outage", a
     evaluateGoal(judge, { condition: "c", rounds: 0, maxRounds: 20, messages: transcript, model: "glm-5.4", signal: controller.signal }),
     { name: "AbortError" }
   );
+});
+
+test("each attempt's usage is reported as it arrives, including the one a cancel cuts off", async () => {
+  const controller = new AbortController();
+  let attempt = 0;
+  const reported: Usage[] = [];
+  const judge: GoalJudgeClient = {
+    async *streamChat() {
+      attempt++;
+      yield { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } };
+      // The first reply cannot be parsed; a cancel ends the retry after its usage.
+      if (attempt === 1) yield { text: "not a verdict" };
+      else {
+        controller.abort();
+        controller.signal.throwIfAborted();
+      }
+    },
+  };
+  await assert.rejects(
+    evaluateGoal(judge, {
+      condition: "c",
+      rounds: 0,
+      maxRounds: 20,
+      messages: transcript,
+      model: "glm-5.4",
+      signal: controller.signal,
+      onAttemptUsage: (usage) => reported.push(usage),
+    }),
+    { name: "AbortError" }
+  );
+  assert.deepEqual(reported, [
+    { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+    { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+  ]);
 });

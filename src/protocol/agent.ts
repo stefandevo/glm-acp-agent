@@ -107,6 +107,7 @@ import { resolveApiKey } from "../llm/credentials.js";
 import { QuotaClient, formatQuotaUsage } from "../llm/quota-client.js";
 import { debug, error, isDebugEnabled } from "../llm/logger.js";
 import { validateStreamCompletion } from "../llm/stream-state.js";
+import { SessionCost } from "../llm/usage-cost.js";
 import {
   appendCompactionNote,
   assertValidHistory,
@@ -234,6 +235,17 @@ interface SessionState {
    * empty when no list was ever written.
    */
   todos: TodoItem[];
+  /**
+   * Cumulative spend at API rates for this live session, sent as `cost` on
+   * `usage_update` when `ACP_GLM_REPORT_COST` is on. Not persisted: a session
+   * restored from disk starts a new total.
+   */
+  cost: SessionCost;
+  /**
+   * The `used` and `size` of the last `usage_update` this live session sent,
+   * repeated once an evaluator call moves the session cost. Not persisted.
+   */
+  lastUsageUpdate?: { used: number; size: number };
   /**
    * Replay text for user messages whose stored content is not what the user
    * typed — a slash command expanded into its body, an image swapped for its
@@ -511,6 +523,8 @@ export class GlmAcpAgent implements Agent {
   private goalMaxTurns: GoalTurnLimit;
   /** Forward GLM reasoning to the client as agent_thought_chunk. Default on; disable with ACP_GLM_STREAM_THINKING=false. */
   private streamThinking: boolean;
+  /** Send the session's cumulative spend at API rates as `cost` on `usage_update`. Default off; enable with ACP_GLM_REPORT_COST=true. */
+  private reportCost: boolean;
   private clientCapabilities: ClientCapabilities | null = null;
   private sessionStore: SessionStore | null;
   private _visionClient: VisionMcpClient | null;
@@ -556,6 +570,7 @@ export class GlmAcpAgent implements Agent {
     this.connectMcpServers = this.mcpConnector;
     this.shutdownDrainTimeoutMs = options.shutdownDrainTimeoutMs ?? 4_000;
     this.streamThinking = process.env["ACP_GLM_STREAM_THINKING"]?.toLowerCase() !== "false";
+    this.reportCost = process.env["ACP_GLM_REPORT_COST"] === "true" || process.env["ACP_GLM_REPORT_COST"] === "1";
   }
 
   private get glm(): NonNullable<GlmAcpAgentOptions["glm"]> {
@@ -726,6 +741,7 @@ export class GlmAcpAgent implements Agent {
       commands: discoverSlashCommands(params.cwd),
       goal: null,
       todos: [],
+      cost: new SessionCost(this.reportCost),
       displayText: new WeakMap(),
       lifecycle,
       });
@@ -1825,6 +1841,7 @@ export class GlmAcpAgent implements Agent {
       commands: discoverSlashCommands(params.cwd),
       goal: restoreGoal(persisted.goal, new Date().toISOString()),
       todos: persisted.todos ?? [],
+      cost: new SessionCost(this.reportCost),
       // Re-key onto the cloned messages: the parent's map is keyed by the
       // originals, which the fork no longer holds.
       displayText: deserializeRestoredDisplayText(
@@ -1975,6 +1992,8 @@ export class GlmAcpAgent implements Agent {
           commands: discoverSlashCommands(params.cwd),
           goal: restoreGoal(restoreSource.goal, new Date().toISOString()),
           todos: restoreSource.todos ?? [],
+          // The client keeps the session id, so the running total carries over.
+          cost: original?.cost ?? new SessionCost(this.reportCost),
           displayText: deserializeRestoredDisplayText(
             restoreSource.messages,
             restoredMessages,
@@ -2596,14 +2615,18 @@ export class GlmAcpAgent implements Agent {
       if (!ownsPrompt()) return exited();
 
       let verdict;
+      const judgeModel = goal.judgeModel ?? session.model;
+      const costBefore = session.cost.reported?.amount;
       try {
         verdict = await evaluateGoal(this.glm, {
           condition: goal.condition,
           rounds: goal.rounds,
           maxRounds: goal.maxRounds,
           messages: session.messages,
-          model: goal.judgeModel ?? session.model,
+          model: judgeModel,
           signal,
+          // Each attempt is billed once it reports usage, even if a cancel ends the evaluation.
+          onAttemptUsage: (attemptUsage) => session.cost.record(judgeModel, attemptUsage),
         });
       } catch (err) {
         if (superseded() || !ownsPrompt()) return exited();
@@ -2611,6 +2634,8 @@ export class GlmAcpAgent implements Agent {
         const spent = err instanceof GoalJudgeUnavailableError ? err.usage : undefined;
         addGoalTokens(goal, spent);
         usage = mergeUsage(usage, spent);
+        await this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
+        if (superseded() || !ownsPrompt()) return exited();
         return this.pauseGoal(
           sessionId, session, promptConnection, signal,
           signal.aborted ? "cancelled" : "judge_unavailable",
@@ -2620,6 +2645,14 @@ export class GlmAcpAgent implements Agent {
       }
       addGoalTokens(goal, verdict.usage);
       usage = mergeUsage(usage, verdict.usage);
+      await this.reportCostUpdate(sessionId, session, promptConnection, costBefore);
+      // The evaluation and its cost update both waited, so the prompt may have
+      // been cancelled or superseded before its verdict could be applied. A
+      // superseded prompt leaves the goal to its successor; a cancelled one pauses.
+      if (superseded() || !ownsPrompt()) return exited();
+      if (signal.aborted) {
+        return this.pauseGoal(sessionId, session, promptConnection, signal, "cancelled", undefined, exited());
+      }
       goal.lastVerdict = verdict.verdict;
       goal.lastReason = verdict.reason;
       if (verdict.model) goal.lastJudgeModel = verdict.model;
@@ -2716,6 +2749,32 @@ export class GlmAcpAgent implements Agent {
     return result;
   }
 
+  /**
+   * Report how an evaluator call moved the session cost. The evaluator runs
+   * after the last `usage_update` of its round, so that update's `used` and
+   * `size` are repeated: the evaluator adds no context. Nothing is sent while
+   * cost reporting is off, no update was sent before, or the total did not
+   * move. An evaluator that leaves the total incomplete is reported the way
+   * the main loop reports it, by leaving `cost` out.
+   *
+   * Callers re-check cancellation and prompt ownership once it returns: the
+   * wait lets either land between an evaluation and its verdict.
+   */
+  private async reportCostUpdate(
+    sessionId: string,
+    session: SessionState,
+    promptConnection: AgentSideConnection,
+    costBefore: number | undefined
+  ): Promise<void> {
+    const cost = session.cost.reported;
+    const last = session.lastUsageUpdate;
+    if (!last || cost?.amount === costBefore) return;
+    await safeSessionUpdate(promptConnection, {
+      sessionId,
+      update: { sessionUpdate: "usage_update", ...last, ...(cost ? { cost } : {}) },
+    });
+  }
+
   /** Agent message that must not mask the outcome it describes when the transport dropped. */
   private async announce(connection: AgentSideConnection, sessionId: string, text: string): Promise<void> {
     await safeSessionUpdate(connection, {
@@ -2807,10 +2866,14 @@ export class GlmAcpAgent implements Agent {
       let turnUsage: Usage | undefined;
       let usageCommitted = false;
       let cancelledDuringStream = false;
+      const requestModel = session.model;
+      // Each call owns the context snapshot an evaluation may repeat; an older call's must not outlive it.
+      session.lastUsageUpdate = undefined;
       const commitTurnUsage = (): void => {
         if (usageCommitted) return;
         usageCommitted = true;
         addUsage(turnUsage);
+        session.cost.record(requestModel, turnUsage);
       };
 
       let retryTurn = false;
@@ -2922,12 +2985,17 @@ export class GlmAcpAgent implements Agent {
         // Unlike the summed `usage` on the prompt response, this does not re-count history.
         // Skipped without a prompt count (partial usage), which would under-report `used`.
         // Best-effort: a cancel during delivery must not skip recording the streamed reply.
+        const used = turnUsage.inputTokens + turnUsage.outputTokens;
+        const size = getContextWindow(session.model);
+        const cost = session.cost.reported;
+        session.lastUsageUpdate = { used, size };
         await safeSessionUpdate(promptConnection, {
           sessionId,
           update: {
             sessionUpdate: "usage_update",
-            used: turnUsage.inputTokens + turnUsage.outputTokens,
-            size: getContextWindow(session.model),
+            used,
+            size,
+            ...(cost ? { cost } : {}),
           },
         });
       }

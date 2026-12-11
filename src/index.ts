@@ -62,6 +62,7 @@ if (args.includes("--setup")) {
       "  ACP_GLM_GOAL_MAX_ROUNDS         Continuation rounds a /goal may run before it pauses (default 20)",
       "  ACP_GLM_GOAL_MAX_TURNS          Model/tool turns each /goal round may take before it pauses (default: ACP_GLM_MAX_TURNS; or unlimited)",
       "  ACP_GLM_GOAL_JUDGE_MODEL        Model that evaluates /goal; unset uses the session model",
+      "  ACP_GLM_REPORT_COST             Add the session's cumulative API-rate spend to usage_update as cost (default false)",
       "  ACP_GLM_SESSION_DIR            Where to persist sessions (default: ~/.local/state/glm-acp-agent/sessions)",
       "  ACP_GLM_DEBUG                  Enable verbose stderr logging (true or 1)",
       "  XDG_CONFIG_HOME                Where to read/write credentials.json (default: ~/.config)",
