@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { GlmMessage, ThoughtLevel } from "../llm/glm-client.js";
 import { isGoalState, type GoalState } from "./goal.js";
+import type { TodoItem } from "../tools/executor.js";
 
 /**
  * Schema version embedded in every persisted session file. Bump whenever the
@@ -55,6 +56,12 @@ export interface PersistedSession {
    * a resumed goal starts with a fresh round budget.
    */
   goal?: GoalState;
+  /**
+   * The session's latest task list, when one was written (each `todowrite`
+   * replaces it whole). Persisted so `session/load` can replay the checklist
+   * as a plan update; absent when no list was ever stored.
+   */
+  todos?: TodoItem[];
 }
 
 /** Light-weight summary of a persisted session — used by `listSessions`. */
@@ -195,6 +202,26 @@ function isGlmMessage(value: unknown): value is GlmMessage {
   return true;
 }
 
+/** Boundary check for one persisted todo; mirrors the todowrite argument rules. */
+function isTodoItem(value: unknown): value is TodoItem {
+  if (!isRecord(value)) return false;
+  if (typeof value.content !== "string" || value.content.length === 0) return false;
+  if (
+    value.status !== "pending" &&
+    value.status !== "in_progress" &&
+    value.status !== "completed"
+  ) {
+    return false;
+  }
+  if (value.activeForm !== undefined && typeof value.activeForm !== "string") return false;
+  return true;
+}
+
+/** A persisted task list is a non-empty array of valid todos, whole-list replaced. */
+function isTodoList(value: unknown): value is TodoItem[] {
+  return Array.isArray(value) && value.length > 0 && value.every(isTodoItem);
+}
+
 function parsePersistedSession(value: unknown, expectedSessionId: string): PersistedSession | undefined {
   if (!isRecord(value)) return undefined;
 
@@ -238,6 +265,7 @@ function parsePersistedSession(value: unknown, expectedSessionId: string): Persi
   }
 
   if (value.goal !== undefined && !isGoalState(value.goal)) return undefined;
+  if (value.todos !== undefined && !isTodoList(value.todos)) return undefined;
 
   const parsed = value as unknown as PersistedSession;
   if (version === 1) {

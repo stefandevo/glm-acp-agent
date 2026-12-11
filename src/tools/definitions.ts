@@ -16,6 +16,16 @@ export interface ToolDefinition {
   };
 }
 
+/**
+ * Character budget the todowrite schema tells the model to stay within for
+ * one todo label. Clients render plan entries as compact single-row
+ * checklist items, and the executor elides labels past this same bound (the
+ * 120-character head client-facing previews already use), so a list that
+ * obeys the schema never elides. The schema text and the elision both derive
+ * from this constant so they cannot drift apart.
+ */
+export const PLAN_ENTRY_LABEL_LIMIT = 120;
+
 export const TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     type: "function",
@@ -214,7 +224,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
               properties: {
                 content: {
                   type: "string",
-                  description: "Short imperative description of the task.",
+                  description: `Short imperative description of the task. Keep it to a single line of roughly ${PLAN_ENTRY_LABEL_LIMIT} characters — the client renders the list as a compact checklist where each entry is one row.`,
                 },
                 status: {
                   type: "string",
@@ -223,7 +233,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
                 },
                 active_form: {
                   type: "string",
-                  description: "Present-progressive form shown while the task runs, e.g. 'Renaming the entry point'.",
+                  description: "Present-progressive label shown for the task while it runs, e.g. 'Renaming the entry point'. Keep it as short as the content.",
                 },
               },
               required: ["content", "status"],

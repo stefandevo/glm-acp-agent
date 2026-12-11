@@ -1785,6 +1785,10 @@ test("todowrite stores the task list and renders it back to the model", async ()
     () => "default",
     (todos) => stored.push(todos)
   );
+  const planUpdates = () =>
+    conn.updates
+      .map((payload) => payload["update"] as { sessionUpdate?: string; entries?: unknown[] })
+      .filter((update) => update.sessionUpdate === "plan");
   const result = await exec.execute(
     "tc1",
     "todowrite",
@@ -1802,6 +1806,15 @@ test("todowrite stores the task list and renders it back to the model", async ()
   assert.match(result.content, /\[ \] Add regression tests/);
   assert.equal(stored.length, 1);
   assert.equal(stored[0]?.length, 3);
+  // Every successful call also publishes the complete list as a plan update,
+  // in todo order, so clients with a native checklist render it live.
+  // A running task contributes its activeForm as the row label.
+  assert.equal(planUpdates().length, 1);
+  assert.deepEqual(planUpdates()[0]?.entries, [
+    { content: "Reproduce the failure", priority: "medium", status: "completed" },
+    { content: "Patching the parser", priority: "medium", status: "in_progress" },
+    { content: "Add regression tests", priority: "medium", status: "pending" },
+  ]);
 
   const bad = await exec.execute(
     "tc2",
@@ -1810,6 +1823,80 @@ test("todowrite stores the task list and renders it back to the model", async ()
   );
   assert.match(bad.content, /status.*must be one of/i);
   assert.equal(stored.length, 1);
+  // A rejected list never reaches the client's checklist.
+  assert.equal(planUpdates().length, 1);
+
+  const followUp = await exec.execute(
+    "tc3",
+    "todowrite",
+    JSON.stringify({
+      todos: [
+        { content: "Reproduce the failure", status: "completed" },
+        { content: "Patch the parser", status: "completed" },
+      ],
+    })
+  );
+  assert.match(followUp.content, /Todo list updated/);
+  assert.equal(stored.length, 2);
+  // The full list is resent, so a plan UI replaces its previous checklist.
+  const plans = planUpdates();
+  assert.equal(plans.length, 2);
+  assert.deepEqual(plans[1]?.entries, [
+    { content: "Reproduce the failure", priority: "medium", status: "completed" },
+    { content: "Patch the parser", priority: "medium", status: "completed" },
+  ]);
+});
+
+test("todowrite plan entries flatten hostile labels while the model keeps them verbatim", async () => {
+  const conn = createConnectionStub();
+  const exec = new ToolExecutor(
+    conn as never,
+    "s1",
+    FULL_CAPS,
+    undefined,
+    null,
+    null,
+    process.cwd(),
+    () => "default"
+  );
+  const long = "x".repeat(300);
+  const emojiBoundary = "a".repeat(119) + "😀" + "b".repeat(200);
+  const result = await exec.execute(
+    "tc1",
+    "todowrite",
+    JSON.stringify({
+      todos: [
+        { content: "Fix\nthe\r\nparser", status: "pending" },
+        { content: "Strip \x1b[31mansi\x1b[0m escapes\tand tabs", status: "pending" },
+        { content: long, status: "pending" },
+        { content: emojiBoundary, status: "pending" },
+        { content: "Ship it", status: "in_progress", active_form: "   " },
+        { content: "Done task", status: "completed", active_form: "Ignored for completed" },
+      ],
+    })
+  );
+  const plan = conn.updates
+    .map((payload) => payload["update"] as {
+      sessionUpdate?: string;
+      entries?: Array<{ content: string; status: string }>;
+    })
+    .find((update) => update.sessionUpdate === "plan");
+  // Plan rows are single bounded lines: newlines/tabs collapse to spaces,
+  // control characters drop, oversized labels elide (never mid-emoji), a
+  // blank activeForm falls back to the content, and completed tasks ignore
+  // their activeForm.
+  assert.deepEqual(plan?.entries?.map((entry) => entry.content), [
+    "Fix the parser",
+    "Strip [31mansi[0m escapes and tabs",
+    `${"x".repeat(120)}… [300 chars]`,
+    `${"a".repeat(119)}… [${emojiBoundary.length} chars]`,
+    "Ship it",
+    "Done task",
+  ]);
+  // The model still receives the list exactly as it wrote it.
+  assert.match(result.content, /Fix\nthe\r\nparser/);
+  assert.match(result.content, /Ship it \(\s+\)/);
+  assert.ok(result.content.includes(long));
 });
 
 test("write_file elides long content in client previews but writes the full file", async () => {

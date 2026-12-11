@@ -1193,6 +1193,143 @@ test("loadSession disposes its replacement MCP client when replay fails", async 
   }
 });
 
+test("session/load replays the persisted task list as a plan update", async () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const glm = {
+      async *streamChat(): AsyncGenerator<GlmStreamChunk> {
+        yield {
+          toolCall: {
+            id: "todo-1",
+            name: "todowrite",
+            arguments: JSON.stringify({
+              todos: [
+                { content: "First task", status: "completed" },
+                { content: "Second\ntask", status: "in_progress", active_form: "Working on the second task" },
+              ],
+            }),
+          },
+        };
+        yield { done: true, stopReason: "tool_calls" };
+      },
+    };
+    const author = createConnectionStub();
+    const agent = new GlmAcpAgent(author as never, { glm, maxTurns: 1, sessionStore: store });
+    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "track the work" }] });
+
+    // The list persisted with the turn's tool results, verbatim.
+    assert.deepEqual(store.load(sessionId)?.todos, [
+      { content: "First task", status: "completed" },
+      { content: "Second\ntask", status: "in_progress", activeForm: "Working on the second task" },
+    ]);
+
+    // A fresh process over the same store replays it as a plan update, so the
+    // reloaded thread renders its checklist without waiting for a new
+    // todowrite. Entry labels get the same sanitization as live updates.
+    const conn = createConnectionStub();
+    const reloader = new GlmAcpAgent(conn as never, { sessionStore: store });
+    await reloader.loadSession({ sessionId, cwd: "/tmp", mcpServers: [] });
+    const plan = conn.updates
+      .map((update) => update.update as { sessionUpdate?: string; entries?: unknown[] })
+      .find((update) => update.sessionUpdate === "plan");
+    assert.deepEqual(plan?.entries, [
+      { content: "First task", priority: "medium", status: "completed" },
+      { content: "Working on the second task", priority: "medium", status: "in_progress" },
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("unstable_forkSession carries the task list into the fork's checkpoint", async () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const glm = {
+      async *streamChat(): AsyncGenerator<GlmStreamChunk> {
+        yield {
+          toolCall: {
+            id: "todo-1",
+            name: "todowrite",
+            arguments: JSON.stringify({
+              todos: [
+                { content: "First task", status: "completed" },
+                { content: "Second task", status: "in_progress", active_form: "Working on the second task" },
+              ],
+            }),
+          },
+        };
+        yield { done: true, stopReason: "tool_calls" };
+      },
+    };
+    const conn = createConnectionStub();
+    const agent = new GlmAcpAgent(conn as never, { glm, maxTurns: 1, sessionStore: store });
+    await agent.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] });
+    await agent.prompt({ sessionId, prompt: [{ type: "text", text: "track the work" }] });
+
+    const fork = await agent.unstable_forkSession({ sessionId, cwd: "/tmp", mcpServers: [] });
+    assert.notEqual(fork.sessionId, sessionId);
+
+    // The fork's checkpoint carries the list verbatim, so a later
+    // session/load on the new id replays the same checklist. The fork itself
+    // sends no plan update: the client renders the list when it loads the
+    // forked thread.
+    assert.deepEqual(store.load(fork.sessionId)?.todos, [
+      { content: "First task", status: "completed" },
+      { content: "Second task", status: "in_progress", activeForm: "Working on the second task" },
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("session/resume restores the task list without replaying it", async () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const sessionId = "abcd1234-abcd-abcd-abcd-abcdabcd1234";
+    await store.save({
+      sessionId,
+      cwd: "/tmp",
+      messages: [
+        { role: "system", content: "you are a coding assistant" },
+        { role: "user", content: "ping" },
+        { role: "assistant", content: "pong" },
+      ],
+      title: "ping pong",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      model: "glm-5.1",
+      mode: "default",
+      todos: [
+        { content: "First task", status: "completed" },
+        { content: "Second task", status: "in_progress", activeForm: "Working on the second task" },
+      ],
+    });
+
+    const conn = createConnectionStub();
+    const agent = new GlmAcpAgent(conn as never, { sessionStore: store });
+    const result = await agent.resumeSession({ sessionId, cwd: "/tmp", mcpServers: [] });
+
+    assert.equal((result.configOptions!.find((o) => o.id === "model") as { currentValue: string }).currentValue, "glm-5.1");
+    await flushNotifications();
+    // A resume keeps the client's own thread state, so the checklist is not
+    // re-sent as a plan update — only the slash-command advertisement goes out.
+    assert.deepEqual(
+      conn.updates.map((u) => (u.update as { sessionUpdate: string }).sessionUpdate),
+      ["available_commands_update"]
+    );
+    // The list still rides the resumed state's next checkpoint, so a later
+    // session/load can replay it.
+    assert.deepEqual(store.load(sessionId)?.todos, [
+      { content: "First task", status: "completed" },
+      { content: "Second task", status: "in_progress", activeForm: "Working on the second task" },
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("shutdown joins an in-progress close instead of disposing its MCP tools twice", async () => {
   const conn = createConnectionStub();
   let releaseDispose!: () => void;

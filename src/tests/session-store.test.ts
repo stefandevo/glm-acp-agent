@@ -19,6 +19,7 @@ import {
   type PersistedSession,
 } from "../protocol/session-store.js";
 import type { GoalState } from "../protocol/goal.js";
+import type { TodoItem } from "../tools/executor.js";
 
 function makeDir(): string {
   return mkdtempSync(join(tmpdir(), "glm-acp-session-store-"));
@@ -260,6 +261,42 @@ test("a v5 record round-trips its goal and rejects a malformed one", async () =>
     // Validation runs before any I/O, so the rejection is synchronous.
     assert.throws(
       () => store.save(validSession({ goal: { ...goal, status: "finished" } as unknown as GoalState })),
+      /Invalid persisted session/
+    );
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("a record round-trips its task list and rejects a malformed one", async () => {
+  const dir = makeDir();
+  try {
+    const store = new SessionStore(dir);
+    const todos: TodoItem[] = [
+      { content: "Reproduce the failure", status: "completed" },
+      { content: "Patch the parser", status: "in_progress", activeForm: "Patching the parser" },
+      { content: "Add regression tests", status: "pending" },
+    ];
+    const session = validSession({ todos });
+    await store.save(session);
+    assert.deepEqual(store.load(session.sessionId), { ...session, schemaVersion: SESSION_SCHEMA_VERSION });
+
+    for (const [index, broken] of [
+      "todos",
+      ["not a todo"],
+      [{ content: "", status: "pending" }],
+      [{ content: "x", status: "wat" }],
+      [{ content: "x", status: "pending", activeForm: 3 }],
+      [{ content: "x", status: "in_progress" }, null],
+      [],
+    ].entries()) {
+      const id = `bad-todos-${index}`;
+      writeRaw(dir, id, validSession({ sessionId: id, todos: broken as PersistedSession["todos"] }));
+      assert.equal(store.load(id), undefined, JSON.stringify(broken));
+    }
+    // Validation runs before any I/O, so the rejection is synchronous.
+    assert.throws(
+      () => store.save(validSession({ todos: [{ content: "x", status: "later" }] as unknown as TodoItem[] })),
       /Invalid persisted session/
     );
   } finally {

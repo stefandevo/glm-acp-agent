@@ -53,7 +53,7 @@ import {
   type StreamChatOptions,
   type ThoughtLevel,
 } from "../llm/glm-client.js";
-import { ToolExecutor, INTERRUPTED_TOOL_RESULT, isUserRejectedToolResult, type TodoItem, type ToolExecutionOutcome } from "../tools/executor.js";
+import { ToolExecutor, INTERRUPTED_TOOL_RESULT, isUserRejectedToolResult, planEntriesFor, type TodoItem, type ToolExecutionOutcome } from "../tools/executor.js";
 import { ProcessSupervisor } from "../tools/process-supervisor.js";
 import { readLocalTextPrefix } from "../tools/file-reader.js";
 import { TOOL_DEFINITIONS, type ToolDefinition } from "../tools/definitions.js";
@@ -229,6 +229,12 @@ interface SessionState {
   commands: SlashCommand[];
   /** The session's `/goal`, or `null` when none is set. */
   goal: GoalState | null;
+  /**
+   * The session's latest task list, whole-list replaced by each `todowrite`.
+   * Persisted so a reloaded thread can replay its checklist as a plan update;
+   * empty when no list was ever written.
+   */
+  todos: TodoItem[];
   /**
    * Cumulative spend at API rates for this live session, sent as `cost` on
    * `usage_update` when `ACP_GLM_REPORT_COST` is on. Not persisted: a session
@@ -734,6 +740,7 @@ export class GlmAcpAgent implements Agent {
       thoughtLevel,
       commands: discoverSlashCommands(params.cwd),
       goal: null,
+      todos: [],
       cost: new SessionCost(this.reportCost),
       displayText: new WeakMap(),
       lifecycle,
@@ -1833,6 +1840,7 @@ export class GlmAcpAgent implements Agent {
       thoughtLevel: resolveThoughtLevel(persisted.model, persisted.thoughtLevel ?? "max"),
       commands: discoverSlashCommands(params.cwd),
       goal: restoreGoal(persisted.goal, new Date().toISOString()),
+      todos: persisted.todos ?? [],
       cost: new SessionCost(this.reportCost),
       // Re-key onto the cloned messages: the parent's map is keyed by the
       // originals, which the fork no longer holds.
@@ -1983,6 +1991,7 @@ export class GlmAcpAgent implements Agent {
           thoughtLevel: resolveThoughtLevel(restoreSource.model, restoreSource.thoughtLevel ?? "max"),
           commands: discoverSlashCommands(params.cwd),
           goal: restoreGoal(restoreSource.goal, new Date().toISOString()),
+          todos: restoreSource.todos ?? [],
           // The client keeps the session id, so the running total carries over.
           cost: original?.cost ?? new SessionCost(this.reportCost),
           displayText: deserializeRestoredDisplayText(
@@ -2003,6 +2012,23 @@ export class GlmAcpAgent implements Agent {
             restored.displayText,
             restoreAbortController.signal,
           );
+          // The checklist is session state, not a message: replay it after
+          // the transcript so a reloaded thread renders its task list again
+          // without waiting for the model's next todowrite. A resume keeps
+          // the client's own thread state, so it is not re-sent there.
+          if (restored.todos.length > 0) {
+            await waitForAbort(
+              this.connection.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "plan",
+                  entries: planEntriesFor(restored.todos),
+                },
+              }),
+              restoreAbortController.signal,
+              `Session replay cancelled: ${params.sessionId}`
+            );
+          }
         }
         if (this.shuttingDown) throw new Error("Agent is shutting down");
         if (lifecycle.closeRequested) {
@@ -2310,6 +2336,7 @@ export class GlmAcpAgent implements Agent {
       // session gains no on-disk weight.
       ...(displayText ? { displayText } : {}),
       ...(session.goal ? { goal: session.goal } : {}),
+      ...(session.todos.length > 0 ? { todos: session.todos } : {}),
     };
   }
 
@@ -2789,7 +2816,12 @@ export class GlmAcpAgent implements Agent {
       // Use a thunk so mode changes mid-turn take effect on the next tool call.
       () => this.sessions.get(sessionId)?.mode ?? "default",
       (todos) => {
-        if (ownsPrompt()) this.sessionTodos.set(sessionId, todos);
+        if (ownsPrompt()) {
+          this.sessionTodos.set(sessionId, todos);
+          // Stored on the session so the next persist flush rides it to disk
+          // with the tool results, and a later session/load can replay it.
+          session.todos = todos;
+        }
       },
       undefined,
       processSupervisor
