@@ -25,7 +25,7 @@ import {
   type Client,
 } from "@agentclientprotocol/sdk";
 import { GlmAcpAgent } from "../protocol/agent.js";
-import type { GlmStreamChunk } from "../llm/glm-client.js";
+import { getContextWindow, type GlmStreamChunk } from "../llm/glm-client.js";
 
 /**
  * End-to-end style test: wire two `TransformStream`s together so that the
@@ -481,5 +481,100 @@ test("end-to-end: the client receives an available_commands_update after session
     assert.equal(commands[1]?.input?.hint, "<condition | status | pause | resume | clear>");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("end-to-end: usage_update carries the session cost over the real SDK transport with ACP_GLM_REPORT_COST=true", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const { a, b } = pairedStreams();
+  const stub = new StubClient();
+  const turn: GlmStreamChunk[] = [
+    { usage: { inputTokens: 1000, outputTokens: 100, totalTokens: 1100 } },
+    { text: "done" },
+    { done: true, stopReason: "stop" },
+  ];
+  const glm = makeStreamingGlm([turn, turn]);
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const _agentConn = new AgentSideConnection(
+      (conn) => new GlmAcpAgent(conn, { glm, sessionStore: null }),
+      a
+    );
+    const clientConn = new ClientSideConnection(() => stub, b);
+    await clientConn.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const session = await clientConn.newSession({ cwd: "/tmp", mcpServers: [] });
+    await clientConn.unstable_setSessionModel?.({ sessionId: session.sessionId, modelId: "glm-5.4" });
+
+    await clientConn.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "hi" }] });
+    await clientConn.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "again" }] });
+
+    // glm-5.4: each call's 1,000 input and 100 output tokens are $0.00184 at API rates.
+    assert.deepEqual(
+      stub.updates
+        .map((u) => u.update as Record<string, unknown>)
+        .filter((update) => update.sessionUpdate === "usage_update"),
+      [
+        { sessionUpdate: "usage_update", used: 1100, size: getContextWindow("glm-5.4"), cost: { amount: 0.00184, currency: "USD" } },
+        { sessionUpdate: "usage_update", used: 1100, size: getContextWindow("glm-5.4"), cost: { amount: 0.00368, currency: "USD" } },
+      ]
+    );
+  } finally {
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
+  }
+});
+
+test("end-to-end: the cost update after an evaluation reaches the client before the verdict notice", async () => {
+  const prev = process.env["ACP_GLM_REPORT_COST"];
+  const { a, b } = pairedStreams();
+  const stub = new StubClient();
+  try {
+    process.env["ACP_GLM_REPORT_COST"] = "true";
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const _agentConn = new AgentSideConnection(
+      (conn) =>
+        new GlmAcpAgent(conn, {
+          sessionStore: null,
+          glm: {
+            // The evaluator is the call without tools.
+            async *streamChat(_messages, _signal, options) {
+              if (options?.tools === null) {
+                yield { text: '{"verdict":"met","reason":"npm test exits 0"}' };
+                yield { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } };
+              } else {
+                yield { text: "Suite is green." };
+                yield { usage: { inputTokens: 1000, outputTokens: 100, totalTokens: 1100 } };
+              }
+              yield { done: true, stopReason: "stop" };
+            },
+          },
+        }),
+      a
+    );
+    const clientConn = new ClientSideConnection(() => stub, b);
+    await clientConn.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const session = await clientConn.newSession({ cwd: "/tmp", mcpServers: [] });
+    await clientConn.unstable_setSessionModel?.({ sessionId: session.sessionId, modelId: "glm-5.4" });
+
+    await clientConn.prompt({
+      sessionId: session.sessionId,
+      prompt: [{ type: "text", text: "/goal --judge glm-5.3-flash all tests pass" }],
+    });
+
+    const wire = stub.updates
+      .map((u) => u.update as { sessionUpdate: string; cost?: { amount?: number }; content?: { text?: string } })
+      .filter((update) => update.sessionUpdate === "usage_update" || update.sessionUpdate === "agent_message_chunk")
+      .map((update) =>
+        update.sessionUpdate === "usage_update"
+          ? `usage_update ${update.cost?.amount}`
+          : (update.content?.text ?? "").trim().startsWith("Goal achieved")
+            ? "achieved notice"
+            : "reply"
+      );
+    assert.deepEqual(wire, ["reply", "usage_update 0.00184", "usage_update 0.001865", "achieved notice"]);
+  } finally {
+    if (prev === undefined) delete process.env["ACP_GLM_REPORT_COST"];
+    else process.env["ACP_GLM_REPORT_COST"] = prev;
   }
 });
